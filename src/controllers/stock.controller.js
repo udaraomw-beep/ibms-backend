@@ -1,21 +1,51 @@
-
 import {
   getStock,
-  getFilterOptions,
+  getStockFilters,
   getStockSummary,
 } from "../services/stock.service.js";
 
 // =========================================
-// 1. GET ACTIVE STOCK
+// OMEGALINE IBMS
+// ACTIVE STOCK CONTROLLER
 // =========================================
 
-export async function getStockList(req, res) {
-  try {
-    const result = await getStock(
-      req.query
-    );
+// =========================================
+// COMMON ERROR RESPONSE
+// =========================================
 
-    res.json({
+function handleStockError(res, error) {
+  console.error("Active Stock API error:", {
+    message: error.message,
+    code: error.code,
+    number: error.number,
+  });
+
+  const statusCode =
+    Number.isInteger(error.statusCode) &&
+    error.statusCode >= 400 &&
+    error.statusCode <= 599
+      ? error.statusCode
+      : 500;
+
+  return res.status(statusCode).json({
+    status: "error",
+
+    code: statusCode === 500 ? "INTERNAL_ERROR" : error.code || "REQUEST_ERROR",
+
+    message:
+      statusCode === 500 ? "Unable to retrieve active stock." : error.message,
+  });
+}
+
+// =========================================
+// GET PAGINATED ACTIVE STOCK
+// =========================================
+
+export async function getActiveStock(req, res) {
+  try {
+    const result = await getStock(req.query);
+
+    return res.status(200).json({
       status: "success",
 
       data: result.records,
@@ -24,73 +54,43 @@ export async function getStockList(req, res) {
 
       pagination: result.pagination,
     });
-
   } catch (error) {
-    console.error(
-      "Stock retrieval failed:",
-      error.message
-    );
-
-    res.status(error.statusCode || 500).json({
-      status: "error",
-
-      message: error.statusCode
-        ? error.message
-        : "Unable to retrieve stock.",
-    });
+    return handleStockError(res, error);
   }
 }
 
 // =========================================
-// 2. GET FILTER OPTIONS
+// GET STOCK FILTER OPTIONS
 // =========================================
 
-export async function getFilters(req, res) {
+export async function getActiveStockFilters(req, res) {
   try {
-    const options = await getFilterOptions();
+    const data = await getStockFilters();
 
-    res.json({
+    return res.status(200).json({
       status: "success",
-      data: options,
-    });
 
+      data,
+    });
   } catch (error) {
-    console.error(
-      "Filter options retrieval failed:",
-      error.message
-    );
-
-    res.status(500).json({
-      status: "error",
-      message:
-        "Unable to retrieve filter options.",
-    });
+    return handleStockError(res, error);
   }
 }
 
 // =========================================
-// 3. GET STOCK SUMMARY
+// GET OVERALL STOCK SUMMARY
 // =========================================
 
-export async function getSummary(req, res) {
+export async function getActiveStockSummary(req, res) {
   try {
-    const summary = await getStockSummary();
+    const data = await getStockSummary();
 
-    res.json({
+    return res.status(200).json({
       status: "success",
-      data: summary,
-    });
 
+      data,
+    });
   } catch (error) {
-    console.error(
-      "Stock summary retrieval failed:",
-      error.message
-    );
-
-    res.status(500).json({
-      status: "error",
-      message:
-        "Unable to retrieve stock summary.",
-    });
+    return handleStockError(res, error);
   }
 }

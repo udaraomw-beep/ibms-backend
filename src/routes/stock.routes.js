@@ -1,20 +1,56 @@
 import express from "express";
 
 import {
-  getStockList,
-  getFilters,
-  getSummary,
+  getActiveStock,
+  getActiveStockFilters,
+  getActiveStockSummary,
 } from "../controllers/stock.controller.js";
+
+// =========================================
+// OMEGALINE IBMS
+// ACTIVE STOCK ROUTES
+// =========================================
 
 const router = express.Router();
 
-// Active stock with advanced filtering
-router.get("/", getStockList);
+// =========================================
+// DISABLE OPERATIONAL STOCK CACHING
+// =========================================
 
-// Available filter options
-router.get("/filters", getFilters);
+router.use((req, res, next) => {
+  res.set("Cache-Control", "no-store");
 
-// Overall stock statistics
-router.get("/summary", getSummary);
+  next();
+});
+
+// =========================================
+// GET STOCK FILTER OPTIONS
+// =========================================
+
+router.get(
+  "/filters",
+
+  getActiveStockFilters,
+);
+
+// =========================================
+// GET OVERALL STOCK SUMMARY
+// =========================================
+
+router.get(
+  "/summary",
+
+  getActiveStockSummary,
+);
+
+// =========================================
+// GET PAGINATED ACTIVE STOCK
+// =========================================
+
+router.get(
+  "/",
+
+  getActiveStock,
+);
 
 export default router;

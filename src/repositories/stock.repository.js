@@ -1,417 +1,987 @@
-
-import {
-  sql,
-  connectDB,
-} from "../config/db.js";
-
-const CARTON_CAPACITY = 32490;
+import { sql, connectDB } from "../config/db.js";
 
 // =========================================
-// ALLOWED FILTER COLUMNS
+// OMEGALINE IBMS
+// MIXED CARTON ACTIVE STOCK REPOSITORY
 // =========================================
 
-const FILTER_COLUMNS = {
+// =========================================
+// SUPPORTED SORT COLUMNS
+// =========================================
+
+// Only these predefined SQL identifiers
+// may be used in ORDER BY clauses.
+
+const SORT_COLUMNS = Object.freeze({
+  hu: "handling_unit_id",
   brand: "brand",
-  segment: "stock_segment",
-  shipping: "shipping_method",
-  gsp: "gsp",
-  tpp: "tpp",
   sku: "sku",
-  desk: "desk_location_name",
-  status: "status",
-};
+  quantity: "current_quantity",
+  registeredAt: "registered_at",
+  fillPercentage: "fill_percentage",
+});
 
 // =========================================
-// BUILD PARAMETERIZED FILTERS
+// EXISTING MULTI-VALUE FILTERS
 // =========================================
 
-function buildFilters(request, filters) {
-  const conditions = [
-    "status IN ('ACTIVE', 'PENDING_REVIEW')",
-  ];
+const FILTER_COLUMNS = Object.freeze({
+  brand: "v.brand",
+  segment: "v.stock_segment",
+  shipping: "v.shipping_method",
+  gsp: "v.gsp",
+  tpp: "v.tpp",
+  desk: "v.desk_location_name",
+  status: "v.status",
+});
 
-  // Advanced multi-select filters
-  for (const [key, column] of Object.entries(
-    FILTER_COLUMNS
-  )) {
-    const values = filters[key] || [];
+// =========================================
+// ACTIVE STOCK BASE CONDITION
+// =========================================
 
-    if (values.length === 0) continue;
+const ACTIVE_STOCK_CONDITION = `
+  v.status IN (
+    'ACTIVE',
+    'PENDING_REVIEW'
+  )
+`;
 
-    const parameters = values.map(
-      (value, index) => {
-        const name = `${key}_${index}`;
+// =========================================
+// FILL CLASSIFICATION CONDITIONS
+// =========================================
 
-        request.input(
-          name,
-          sql.NVarChar(200),
-          value
-        );
+const INCOMPLETE_CONDITION = `
+  v.current_quantity > 0
 
-        return `@${name}`;
-      }
-    );
+  AND v.contents_status = 'READY'
 
-    conditions.push(
-      `${column} IN (${parameters.join(", ")})`
-    );
-  }
+  AND v.fill_percentage IS NOT NULL
 
-  // Search HU, PO, SKU or description
+  AND v.fill_percentage < 100
+`;
+
+const FULL_CONDITION = `
+  v.current_quantity > 0
+
+  AND v.contents_status = 'READY'
+
+  AND v.fill_percentage IS NOT NULL
+
+  AND v.fill_percentage >= 100
+`;
+
+const EMPTY_CONDITION = `
+  v.current_quantity = 0
+
+  AND v.contents_status = 'EMPTY'
+`;
+
+// =========================================
+// PARAMETERIZED MULTI-VALUE FILTER
+// =========================================
+
+function addListParameters(request, prefix, values) {
+  return values
+    .map((value, index) => {
+      const parameterName = `${prefix}_${index}`;
+
+      request.input(parameterName, sql.NVarChar(200), value);
+
+      return `@${parameterName}`;
+    })
+    .join(", ");
+}
+
+// =========================================
+// BUILD FILTER CONDITIONS
+// =========================================
+
+function buildStockConditions(request, filters) {
+  const conditions = [ACTIVE_STOCK_CONDITION];
+
+  // =======================================
+  // 1. LIVE SEARCH
+  // =======================================
+
   if (filters.search) {
-    request.input(
-      "search",
-      sql.NVarChar(200),
-      filters.search
-    );
+    request.input("search", sql.NVarChar(200), filters.search);
 
     conditions.push(`
       (
-        CHARINDEX(@search, handling_unit_id) > 0
-        OR CHARINDEX(@search, production_order) > 0
-        OR CHARINDEX(@search, sku) > 0
-        OR CHARINDEX(@search, description) > 0
+        CHARINDEX(
+          @search,
+          v.handling_unit_id
+        ) > 0
+
+        OR CHARINDEX(
+          @search,
+          COALESCE(v.current_sku, '')
+        ) > 0
+
+        OR CHARINDEX(
+          @search,
+          COALESCE(
+            v.current_production_order,
+            ''
+          )
+        ) > 0
+
+        OR EXISTS (
+
+          SELECT 1
+
+          FROM dbo.hu_contents AS c
+
+          WHERE c.hu_stock_id = v.id
+
+          AND (
+
+            CHARINDEX(
+              @search,
+              COALESCE(c.sku, '')
+            ) > 0
+
+            OR CHARINDEX(
+              @search,
+              COALESCE(
+                c.production_order,
+                ''
+              )
+            ) > 0
+
+            OR CHARINDEX(
+              @search,
+              COALESCE(c.description, '')
+            ) > 0
+
+          )
+        )
+
+        -- Keep original identifiers searchable
+        -- when contents have not been initialized.
+
+        OR (
+
+          v.contents_status =
+            'NOT_INITIALIZED'
+
+          AND (
+
+            CHARINDEX(
+              @search,
+              COALESCE(v.sku, '')
+            ) > 0
+
+            OR CHARINDEX(
+              @search,
+              COALESCE(
+                v.production_order,
+                ''
+              )
+            ) > 0
+
+            OR CHARINDEX(
+              @search,
+              COALESCE(v.description, '')
+            ) > 0
+
+          )
+        )
       )
     `);
   }
 
-  // Minimum quantity
-  if (filters.minQty !== null) {
-    request.input(
-      "minQty",
-      sql.Int,
-      filters.minQty
-    );
+  // =======================================
+  // 2. EXISTING CARTON-LEVEL FILTERS
+  // =======================================
 
-    conditions.push(
-      "current_quantity >= @minQty"
-    );
-  }
+  for (const [filterKey, column] of Object.entries(FILTER_COLUMNS)) {
+    const values = filters[filterKey];
 
-  // Maximum quantity
-  if (filters.maxQty !== null) {
-    request.input(
-      "maxQty",
-      sql.Int,
-      filters.maxQty
-    );
+    if (!Array.isArray(values) || values.length === 0) {
+      continue;
+    }
 
-    conditions.push(
-      "current_quantity <= @maxQty"
-    );
-  }
+    const parameters = addListParameters(request, filterKey, values);
 
-  // Stock fill filters
-  if (filters.fillStatus === "INCOMPLETE") {
     conditions.push(`
-      current_quantity > 0
-      AND current_quantity < full_quantity
+      ${column} IN (${parameters})
     `);
   }
 
-  if (filters.fillStatus === "FULL") {
+  // =======================================
+  // 3. MIXED-CONTENT SKU FILTER
+  // =======================================
+
+  if (Array.isArray(filters.sku) && filters.sku.length > 0) {
+    const parameters = addListParameters(request, "sku", filters.sku);
+
     conditions.push(`
-      current_quantity >= full_quantity
+      (
+
+        -- Match displayed SKU,
+        -- including the MIXED indicator.
+
+        v.current_sku IN (${parameters})
+
+        OR EXISTS (
+
+          SELECT 1
+
+          FROM dbo.hu_contents AS c
+
+          WHERE c.hu_stock_id = v.id
+
+          AND c.sku IN (${parameters})
+
+        )
+
+        -- Preserve visibility of
+        -- uninitialized stock.
+
+        OR (
+
+          v.contents_status =
+            'NOT_INITIALIZED'
+
+          AND v.sku IN (${parameters})
+
+        )
+
+      )
     `);
   }
 
-  if (filters.fillStatus === "EMPTY") {
-    conditions.push(
-      "current_quantity = 0"
-    );
+  // =======================================
+  // 4. MINIMUM QUANTITY
+  // =======================================
+
+  if (filters.minQty !== null && filters.minQty !== undefined) {
+    request.input("minQty", sql.Int, filters.minQty);
+
+    conditions.push(`
+      v.current_quantity >= @minQty
+    `);
   }
 
-  return conditions.join(" AND ");
+  // =======================================
+  // 5. MAXIMUM QUANTITY
+  // =======================================
+
+  if (filters.maxQty !== null && filters.maxQty !== undefined) {
+    request.input("maxQty", sql.Int, filters.maxQty);
+
+    conditions.push(`
+      v.current_quantity <= @maxQty
+    `);
+  }
+
+  // =======================================
+  // 6. CONTENT-BASED FILL STATUS
+  // =======================================
+
+  switch (filters.fillStatus) {
+    case "INCOMPLETE":
+      conditions.push(`
+        (${INCOMPLETE_CONDITION})
+      `);
+
+      break;
+
+    case "FULL":
+      conditions.push(`
+        (${FULL_CONDITION})
+      `);
+
+      break;
+
+    case "EMPTY":
+      conditions.push(`
+        (${EMPTY_CONDITION})
+      `);
+
+      break;
+
+    case "ALL":
+    default:
+      break;
+  }
+
+  return conditions.join("\n AND ");
 }
 
 // =========================================
-// 1. RETRIEVE FILTERED STOCK
+// STOCK SELECT COLUMNS
+// =========================================
+
+// Preserve the existing frontend field names.
+//
+// sku              -> current SKU
+// production_order -> current PO
+// full_quantity    -> current common FULL
+//
+// Original values remain available
+// under explicitly named fields.
+
+const STOCK_SELECT_COLUMNS = `
+
+  CAST(v.id AS VARCHAR(20)) AS id,
+
+  v.handling_unit_id,
+
+  -- =======================================
+  -- ACTUAL DISPLAY INFORMATION
+  -- =======================================
+
+  CASE
+
+    WHEN v.contents_status =
+      'NOT_INITIALIZED'
+
+      THEN v.production_order
+
+    ELSE v.current_production_order
+
+  END AS production_order,
+
+  CASE
+
+    WHEN v.contents_status =
+      'NOT_INITIALIZED'
+
+      THEN v.sku
+
+    ELSE v.current_sku
+
+  END AS sku,
+
+  CASE
+
+    WHEN v.contents_status =
+      'NOT_INITIALIZED'
+
+      THEN v.description
+
+    WHEN v.contents_status = 'EMPTY'
+
+      THEN NULL
+
+    WHEN v.sku_count > 1
+
+      THEN N'Mixed SKU carton'
+
+    ELSE actual_content.description
+
+  END AS description,
+
+  -- =======================================
+  -- ORIGINAL HU INFORMATION
+  -- =======================================
+
+  v.production_order
+    AS original_production_order,
+
+  v.sku AS original_sku,
+
+  v.description AS original_description,
+
+  v.full_quantity
+    AS original_full_quantity,
+
+  -- =======================================
+  -- EXISTING COMPATIBILITY FIELDS
+  -- =======================================
+
+  v.brand,
+
+  v.stock_segment,
+
+  v.material_number,
+
+  v.batch_number,
+
+  v.gsp,
+
+  v.tpp,
+
+  v.shipping_method,
+
+  -- Material and batch above belong to
+  -- the original registered HU.
+
+  -- =======================================
+  -- QUANTITY INFORMATION
+  -- =======================================
+
+  v.source_quantity,
+
+  v.current_quantity,
+
+  v.current_full_quantity
+    AS full_quantity,
+
+  v.contents_quantity,
+
+  -- =======================================
+  -- ACTUAL CONTENT INFORMATION
+  -- =======================================
+
+  v.current_sku,
+
+  v.current_production_order,
+
+  v.current_full_quantity,
+
+  v.content_count,
+
+  v.sku_count,
+
+  v.po_count,
+
+  v.is_mixed,
+
+  v.contents_status,
+
+  -- =======================================
+  -- LOCATION INFORMATION
+  -- =======================================
+
+  v.desk_location_id,
+
+  v.desk_location_name,
+
+  v.mes_location,
+
+  v.physical_location,
+
+  -- =======================================
+  -- FILL INFORMATION
+  -- =======================================
+
+  v.fill_percentage,
+
+  v.fill_cm3,
+
+  CASE
+
+    WHEN ${EMPTY_CONDITION}
+
+      THEN 'EMPTY'
+
+    WHEN ${INCOMPLETE_CONDITION}
+
+      THEN 'INCOMPLETE'
+
+    WHEN ${FULL_CONDITION}
+
+      THEN 'FULL'
+
+    ELSE 'REVIEW'
+
+  END AS fill_status,
+
+  -- =======================================
+  -- REGISTRATION INFORMATION
+  -- =======================================
+
+  v.status,
+
+  v.registered_at,
+
+  v.updated_at
+
+`;
+
+// =========================================
+// STOCK SUMMARY SQL
+// =========================================
+
+const SUMMARY_SELECT = `
+
+  COUNT(*) AS total_hus,
+
+  COALESCE(
+
+    SUM(
+      CAST(current_quantity AS BIGINT)
+    ),
+
+    0
+
+  ) AS total_quantity,
+
+  COUNT(
+    CASE
+      WHEN status = 'ACTIVE'
+      THEN 1
+    END
+  ) AS active_hus,
+
+  COUNT(
+    CASE
+      WHEN status = 'PENDING_REVIEW'
+      THEN 1
+    END
+  ) AS review_hus,
+
+  COUNT(
+    CASE
+      WHEN fill_status = 'INCOMPLETE'
+      THEN 1
+    END
+  ) AS incomplete_hus,
+
+  COUNT(
+    CASE
+      WHEN fill_status = 'FULL'
+      THEN 1
+    END
+  ) AS full_hus,
+
+  COUNT(
+    CASE
+      WHEN fill_status = 'EMPTY'
+      THEN 1
+    END
+  ) AS empty_hus,
+
+  COUNT(
+    CASE
+      WHEN is_mixed = 1
+      THEN 1
+    END
+  ) AS mixed_hus,
+
+  COUNT(
+    CASE
+      WHEN fill_status = 'REVIEW'
+      THEN 1
+    END
+  ) AS contents_review_hus,
+
+  COALESCE(
+
+    SUM(
+      CAST(contents_quantity AS BIGINT)
+    ),
+
+    0
+
+  ) AS total_contents_quantity
+
+`;
+
+// =========================================
+// CONSISTENT READ TRANSACTION
+// =========================================
+
+async function withStockReadTransaction(operation) {
+  const pool = await connectDB();
+
+  const transaction = new sql.Transaction(pool);
+
+  let started = false;
+
+  try {
+    await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
+
+    started = true;
+
+    const result = await operation(transaction);
+
+    await transaction.commit();
+
+    started = false;
+
+    return result;
+  } catch (error) {
+    if (started) {
+      try {
+        await transaction.rollback();
+      } catch (rollbackError) {
+        console.error("Stock read rollback error:", rollbackError.message);
+      }
+    }
+
+    throw error;
+  }
+}
+
+// =========================================
+// GET ACTIVE STOCK
 // =========================================
 
 export async function findStock(filters) {
-  const pool = await connectDB();
+  const { page, limit, sortBy, sortOrder } = filters;
 
-  const request = pool.request();
+  const sortColumn = SORT_COLUMNS[sortBy] || SORT_COLUMNS.registeredAt;
 
-  const where = buildFilters(
-    request,
-    filters
-  );
+  const direction = sortOrder === "asc" ? "ASC" : "DESC";
 
-  const offset =
-    (filters.page - 1) * filters.limit;
+  const offset = (page - 1) * limit;
 
-  request.input(
-    "offset",
-    sql.Int,
-    offset
-  );
+  return withStockReadTransaction(async (transaction) => {
+    const request = transaction.request();
 
-  request.input(
-    "limit",
-    sql.Int,
-    filters.limit
-  );
+    request.input("offset", sql.Int, offset);
 
-  request.input(
-    "cartonCapacity",
-    sql.Int,
-    CARTON_CAPACITY
-  );
+    request.input("limit", sql.Int, limit);
 
-  // Only approved sorting columns
-  const sortColumns = {
-    hu: "handling_unit_id",
-    brand: "brand",
-    sku: "sku",
-    quantity: "current_quantity",
-    registeredAt: "registered_at",
-    fillPercentage: "fill_percentage",
-  };
+    const whereClause = buildStockConditions(request, filters);
 
-  const sortColumn =
-    sortColumns[filters.sortBy] ||
-    "registered_at";
+    const result = await request.query(`
 
-  const sortDirection =
-    filters.sortOrder === "asc"
-      ? "ASC"
-      : "DESC";
+          SET NOCOUNT ON;
 
-  const result = await request.query(`
-    SET NOCOUNT ON;
+          -- =================================
+          -- CREATE ONE FILTERED STOCK SNAPSHOT
+          -- =================================
 
-    -- Capture the filtered records once
-    SELECT
-      id,
-      handling_unit_id,
-      production_order,
-      sku,
-      description,
+          SELECT
 
-      brand,
-      stock_segment,
+            ${STOCK_SELECT_COLUMNS}
 
-      material_number,
-      batch_number,
+          INTO #FilteredStock
 
-      gsp,
-      tpp,
-      shipping_method,
+          FROM dbo.v_operational_stock AS v
 
-      source_quantity,
-      current_quantity,
-      full_quantity,
+          OUTER APPLY (
 
-      desk_location_id,
-      desk_location_name,
+            SELECT
 
-      mes_location,
-      status,
+              MAX(c.description)
+                AS description
 
-      registered_at,
-      updated_at,
+            FROM dbo.hu_contents AS c
 
-      CAST(
-        current_quantity * 100.0 /
-        NULLIF(full_quantity, 0)
-        AS DECIMAL(18, 2)
-      ) AS fill_percentage,
+            WHERE c.hu_stock_id = v.id
 
-      CAST(
-        CAST(current_quantity AS DECIMAL(18, 4))
-        * @cartonCapacity /
-        NULLIF(full_quantity, 0)
-        AS DECIMAL(18, 2)
-      ) AS fill_cm3
+          ) AS actual_content
 
-    INTO #FilteredStock
+          WHERE ${whereClause};
 
-    FROM dbo.hu_stock
+          -- =================================
+          -- RESULT SET 1: PAGINATED STOCK
+          -- =================================
 
-    WHERE ${where};
+          SELECT *
 
-    -- Paginated records
-    SELECT *
-    FROM #FilteredStock
+          FROM #FilteredStock
 
-    ORDER BY ${sortColumn} ${sortDirection},
-             id DESC
+          ORDER BY
 
-    OFFSET @offset ROWS
-    FETCH NEXT @limit ROWS ONLY;
+            CASE
 
-    -- Filtered statistics
-    SELECT
-      COUNT(*) AS total_hus,
+              WHEN ${sortColumn} IS NULL
 
-      COALESCE(SUM(
-        CAST(current_quantity AS BIGINT)
-      ), 0) AS total_quantity,
+                THEN 1
 
-      COUNT(
-        CASE
-          WHEN status = 'ACTIVE'
-          THEN 1
-        END
-      ) AS active_hus,
+              ELSE 0
 
-      COUNT(
-        CASE
-          WHEN status = 'PENDING_REVIEW'
-          THEN 1
-        END
-      ) AS review_hus,
+            END ASC,
 
-      COUNT(
-        CASE
-          WHEN current_quantity > 0
-          AND current_quantity < full_quantity
-          THEN 1
-        END
-      ) AS incomplete_hus,
+            ${sortColumn} ${direction},
 
-      COUNT(
-        CASE
-          WHEN current_quantity >= full_quantity
-          THEN 1
-        END
-      ) AS full_hus,
+            CONVERT(BIGINT, id) ASC
 
-      COUNT(
-        CASE
-          WHEN current_quantity = 0
-          THEN 1
-        END
-      ) AS empty_hus
+          OFFSET @offset ROWS
 
-    FROM #FilteredStock;
+          FETCH NEXT @limit ROWS ONLY;
 
-    DROP TABLE #FilteredStock;
-  `);
+          -- =================================
+          -- RESULT SET 2: FILTERED SUMMARY
+          -- =================================
 
-  const records = result.recordsets[0];
+          SELECT
 
-  const summary = result.recordsets[1][0];
+            ${SUMMARY_SELECT}
 
-  return {
-    records,
-    summary,
+          FROM #FilteredStock;
 
-    pagination: {
-      page: filters.page,
-      limit: filters.limit,
-      total: summary.total_hus,
+          DROP TABLE #FilteredStock;
 
-      totalPages: Math.ceil(
-        summary.total_hus / filters.limit
-      ),
-    },
-  };
-}
+        `);
 
-// =========================================
-// 2. AVAILABLE FILTER OPTIONS
-// =========================================
+    const records = result.recordsets[0] || [];
 
-export async function findFilterOptions() {
-  const pool = await connectDB();
+    const summary = result.recordsets[1]?.[0];
 
-  const queries = Object.entries(
-    FILTER_COLUMNS
-  ).map(([key, column]) => `
-    SELECT DISTINCT
-      ${column} AS value
-
-    FROM dbo.hu_stock
-
-    WHERE status IN (
-      'ACTIVE',
-      'PENDING_REVIEW'
-    )
-
-    AND ${column} IS NOT NULL
-    AND LTRIM(RTRIM(${column})) <> ''
-
-    ORDER BY ${column};
-  `);
-
-  const result = await pool
-    .request()
-    .query(queries.join("\n"));
-
-  const options = {};
-
-  Object.keys(FILTER_COLUMNS).forEach(
-    (key, index) => {
-      options[key] =
-        result.recordsets[index].map(
-          (record) => record.value
-        );
+    if (!summary) {
+      throw new Error("Stock summary was not returned.");
     }
-  );
 
-  return options;
+    return {
+      records,
+
+      summary,
+
+      total: Number(summary.total_hus),
+
+      page,
+
+      limit,
+    };
+  });
 }
 
 // =========================================
-// 3. OVERALL STOCK SUMMARY
+// GET AVAILABLE FILTER OPTIONS
+// =========================================
+
+export async function findStockFilters() {
+  return withStockReadTransaction(async (transaction) => {
+    const result = await transaction.request().query(`
+
+          SET NOCOUNT ON;
+
+          -- =================================
+          -- CARTON-LEVEL FILTER OPTIONS
+          -- =================================
+
+          SELECT
+
+            options.filter_key,
+
+            options.filter_value
+
+          FROM dbo.v_operational_stock AS v
+
+          CROSS APPLY (
+
+            VALUES
+
+              (
+                'brand',
+                CONVERT(
+                  NVARCHAR(200), v.brand
+                )
+              ),
+
+              (
+                'segment',
+                CONVERT(
+                  NVARCHAR(200),
+                  v.stock_segment
+                )
+              ),
+
+              (
+                'shipping',
+                CONVERT(
+                  NVARCHAR(200),
+                  v.shipping_method
+                )
+              ),
+
+              (
+                'gsp',
+                CONVERT(
+                  NVARCHAR(200), v.gsp
+                )
+              ),
+
+              (
+                'tpp',
+                CONVERT(
+                  NVARCHAR(200), v.tpp
+                )
+              ),
+
+              (
+                'desk',
+                CONVERT(
+                  NVARCHAR(200),
+                  v.desk_location_name
+                )
+              ),
+
+              (
+                'status',
+                CONVERT(
+                  NVARCHAR(200), v.status
+                )
+              )
+
+          ) AS options (
+            filter_key,
+            filter_value
+          )
+
+          WHERE ${ACTIVE_STOCK_CONDITION}
+
+            AND NULLIF(
+              LTRIM(RTRIM(
+                options.filter_value
+              )),
+              ''
+            ) IS NOT NULL
+
+          GROUP BY
+
+            options.filter_key,
+
+            options.filter_value
+
+          ORDER BY
+
+            options.filter_key,
+
+            options.filter_value;
+
+          -- =================================
+          -- ACTUAL CONTENT SKU OPTIONS
+          -- =================================
+
+          SELECT DISTINCT
+
+            sku_options.sku
+
+          FROM (
+
+            -- Include individual actual SKUs.
+
+            SELECT
+
+              c.sku
+
+            FROM dbo.hu_contents AS c
+
+            INNER JOIN
+              dbo.v_operational_stock AS v
+
+              ON v.id = c.hu_stock_id
+
+            WHERE ${ACTIVE_STOCK_CONDITION}
+
+            UNION
+
+            -- Include displayed SKU / MIXED.
+
+            SELECT
+
+              v.current_sku AS sku
+
+            FROM dbo.v_operational_stock AS v
+
+            WHERE ${ACTIVE_STOCK_CONDITION}
+
+            UNION
+
+            -- Preserve SKU options for
+            -- uninitialized review records.
+
+            SELECT
+
+              v.sku
+
+            FROM dbo.v_operational_stock AS v
+
+            WHERE ${ACTIVE_STOCK_CONDITION}
+
+              AND v.contents_status =
+                'NOT_INITIALIZED'
+
+          ) AS sku_options
+
+          WHERE NULLIF(
+            LTRIM(RTRIM(sku_options.sku)),
+            ''
+          ) IS NOT NULL
+
+          ORDER BY sku_options.sku;
+
+        `);
+
+    const options = {
+      brand: [],
+
+      segment: [],
+
+      shipping: [],
+
+      gsp: [],
+
+      tpp: [],
+
+      sku: [],
+
+      desk: [],
+
+      status: [],
+    };
+
+    for (const row of result.recordsets[0] || []) {
+      if (Object.hasOwn(options, row.filter_key)) {
+        options[row.filter_key].push(String(row.filter_value));
+      }
+    }
+
+    options.sku = (result.recordsets[1] || []).map((row) => String(row.sku));
+
+    return options;
+  });
+}
+
+// =========================================
+// GET OVERALL STOCK SUMMARY
 // =========================================
 
 export async function findStockSummary() {
-  const pool = await connectDB();
+  return withStockReadTransaction(async (transaction) => {
+    const result = await transaction.request().query(`
 
-  const result = await pool.request().query(`
-    SELECT
-      COUNT(*) AS total_hus,
+          SET NOCOUNT ON;
 
-      COALESCE(SUM(
-        CAST(current_quantity AS BIGINT)
-      ), 0) AS total_quantity,
+          WITH SummaryStock AS (
 
-      COUNT(
-        CASE
-          WHEN status = 'ACTIVE'
-          THEN 1
-        END
-      ) AS active_hus,
+            SELECT
 
-      COUNT(
-        CASE
-          WHEN status = 'PENDING_REVIEW'
-          THEN 1
-        END
-      ) AS review_hus,
+              v.current_quantity,
 
-      COUNT(
-        CASE
-          WHEN current_quantity > 0
-          AND current_quantity < full_quantity
-          THEN 1
-        END
-      ) AS incomplete_hus,
+              v.contents_quantity,
 
-      COUNT(
-        CASE
-          WHEN current_quantity >= full_quantity
-          THEN 1
-        END
-      ) AS full_hus,
+              v.status,
 
-      COUNT(
-        CASE
-          WHEN current_quantity = 0
-          THEN 1
-        END
-      ) AS empty_hus
+              v.is_mixed,
 
-    FROM dbo.hu_stock
+              CASE
 
-    WHERE status IN (
-      'ACTIVE',
-      'PENDING_REVIEW'
-    );
-  `);
+                WHEN ${EMPTY_CONDITION}
 
-  return result.recordset[0];
+                  THEN 'EMPTY'
+
+                WHEN ${INCOMPLETE_CONDITION}
+
+                  THEN 'INCOMPLETE'
+
+                WHEN ${FULL_CONDITION}
+
+                  THEN 'FULL'
+
+                ELSE 'REVIEW'
+
+              END AS fill_status
+
+            FROM dbo.v_operational_stock AS v
+
+            WHERE ${ACTIVE_STOCK_CONDITION}
+
+          )
+
+          SELECT
+
+            ${SUMMARY_SELECT}
+
+          FROM SummaryStock;
+
+        `);
+
+    const summary = result.recordset?.[0];
+
+    if (!summary) {
+      throw new Error("Overall stock summary was not returned.");
+    }
+
+    return summary;
+  });
 }
