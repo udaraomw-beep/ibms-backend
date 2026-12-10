@@ -1,4 +1,3 @@
-
 import "dotenv/config";
 
 import express from "express";
@@ -9,10 +8,7 @@ import helmet from "helmet";
 // DATABASE CONFIGURATION
 // =========================================
 
-import {
-  connectDB,
-  closeDB,
-} from "./config/db.js";
+import { connectDB, closeDB } from "./config/db.js";
 
 // =========================================
 // EXISTING ROUTES
@@ -30,6 +26,10 @@ import huInRoutes from "./routes/huIn.routes.js";
 
 import stockRoutes from "./routes/stock.routes.js";
 
+import mergeableRoutes from "./routes/mergeable.routes.js";
+
+import mixingPlanRoutes from "./routes/mixingPlan.routes.js";
+
 // =========================================
 // NEW MIXING ROUTES
 // =========================================
@@ -40,10 +40,7 @@ import mixingRoutes from "./routes/mixing.routes.js";
 // AUTOMATIC SYNCHRONIZATION
 // =========================================
 
-import {
-  startAutoSync,
-  stopAutoSync,
-} from "./jobs/autoSync.job.js";
+import { startAutoSync, stopAutoSync } from "./jobs/autoSync.job.js";
 
 // =========================================
 // APPLICATION CONFIGURATION
@@ -51,19 +48,13 @@ import {
 
 const app = express();
 
-const PORT = Number(
-  process.env.PORT || 5000
-);
+const PORT = Number(process.env.PORT || 5000);
 
-const HOST =
-  process.env.HOST || "127.0.0.1";
+const HOST = process.env.HOST || "127.0.0.1";
 
-const NODE_ENV =
-  process.env.NODE_ENV || "development";
+const NODE_ENV = process.env.NODE_ENV || "development";
 
-const FRONTEND_URL =
-  process.env.FRONTEND_URL ||
-  "http://localhost:5173";
+const FRONTEND_URL = process.env.FRONTEND_URL || "http://localhost:5173";
 
 let server = null;
 
@@ -81,20 +72,10 @@ app.use(
   cors({
     origin: FRONTEND_URL,
 
-    methods: [
-      "GET",
-      "POST",
-      "PUT",
-      "PATCH",
-      "DELETE",
-      "OPTIONS",
-    ],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
 
-    allowedHeaders: [
-      "Content-Type",
-      "Authorization",
-    ],
-  })
+    allowedHeaders: ["Content-Type", "Authorization"],
+  }),
 );
 
 // =========================================
@@ -104,7 +85,7 @@ app.use(
 app.use(
   express.json({
     limit: "2mb",
-  })
+  }),
 );
 
 app.use(
@@ -112,7 +93,7 @@ app.use(
     extended: true,
 
     limit: "2mb",
-  })
+  }),
 );
 
 // =========================================
@@ -123,8 +104,7 @@ app.get("/", (req, res) => {
   res.json({
     status: "success",
 
-    message:
-      "Omegaline IBMS Backend is running.",
+    message: "Omegaline IBMS Backend is running.",
 
     environment: NODE_ENV,
   });
@@ -159,81 +139,56 @@ app.get(
     try {
       const pool = await connectDB();
 
-      await pool
-        .request()
-        .query("SELECT 1 AS connected");
+      await pool.request().query("SELECT 1 AS connected");
 
       res.json({
         status: "success",
 
-        message:
-          "SQL Server connection is healthy.",
+        message: "SQL Server connection is healthy.",
 
-        database:
-          process.env.DB_DATABASE,
+        database: process.env.DB_DATABASE,
 
-        timestamp:
-          new Date().toISOString(),
+        timestamp: new Date().toISOString(),
       });
-
     } catch (error) {
-      console.error(
-        "Database health check failed:",
-        error.message
-      );
+      console.error("Database health check failed:", error.message);
 
       res.status(503).json({
         status: "error",
 
-        message:
-          "Database connection is unavailable.",
+        message: "Database connection is unavailable.",
       });
     }
-  }
+  },
 );
 
 // =========================================
 // EXISTING API ROUTES
 // =========================================
 
-app.use(
-  "/api/sync",
-  syncRoutes
-);
+app.use("/api/sync", syncRoutes);
 
-app.use(
-  "/api/hu",
-  huRoutes
-);
+app.use("/api/hu", huRoutes);
 
-app.use(
-  "/api/config",
-  configRoutes
-);
+app.use("/api/config", configRoutes);
 
-app.use(
-  "/api/locations",
-  locationRoutes
-);
+app.use("/api/locations", locationRoutes);
 
-app.use(
-  "/api/hu-in",
-  huInRoutes
-);
+app.use("/api/hu-in", huInRoutes);
 
-app.use(
-  "/api/stock",
-  stockRoutes
-);
+app.use("/api/stock", stockRoutes);
 
 // =========================================
 // NEW MIXING API ROUTES
 // =========================================
 
-app.use(
-  "/api/mixing",
-  mixingRoutes
-);
+app.use("/api/mixing", mixingRoutes);
+
+//================================
+app.use("/api/mergeable", mergeableRoutes);
+//================================
+app.use("/api/mixing-plans", mixingPlanRoutes);
+//=================================
 
 // =========================================
 // 404 HANDLER
@@ -243,8 +198,7 @@ app.use((req, res) => {
   res.status(404).json({
     status: "error",
 
-    message:
-      "API endpoint not found.",
+    message: "API endpoint not found.",
 
     path: req.originalUrl,
   });
@@ -259,53 +213,35 @@ app.use((error, req, res, next) => {
     return next(error);
   }
 
-  console.error(
-    "Application error:",
-    error.message
-  );
+  console.error("Application error:", error.message);
 
-  if (
-    error.type === "entity.parse.failed"
-  ) {
+  if (error.type === "entity.parse.failed") {
     return res.status(400).json({
       status: "error",
 
-      message:
-        "Invalid JSON request body.",
+      message: "Invalid JSON request body.",
     });
   }
 
-  if (
-    error.type === "entity.too.large"
-  ) {
+  if (error.type === "entity.too.large") {
     return res.status(413).json({
       status: "error",
 
-      message:
-        "Request body is too large.",
+      message: "Request body is too large.",
     });
   }
 
   const statusCode =
     Number.isInteger(error.statusCode) &&
-
     error.statusCode >= 400 &&
-
     error.statusCode <= 599
-
       ? error.statusCode
-
       : 500;
 
   return res.status(statusCode).json({
     status: "error",
 
-    message:
-      statusCode === 500
-
-        ? "Internal server error."
-
-        : error.message,
+    message: statusCode === 500 ? "Internal server error." : error.message,
   });
 });
 
@@ -315,82 +251,47 @@ app.use((error, req, res, next) => {
 
 async function startServer() {
   try {
-    if (
-      !Number.isInteger(PORT) ||
-      PORT < 1 ||
-      PORT > 65535
-    ) {
-      throw new Error(
-        "Invalid backend PORT configuration."
-      );
+    if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+      throw new Error("Invalid backend PORT configuration.");
     }
 
     await connectDB();
 
-    server = app.listen(
-      PORT,
-      HOST,
-      () => {
-        console.log(
-          "=================================="
-        );
+    server = app.listen(PORT, HOST, () => {
+      console.log("==================================");
 
-        console.log(
-          "OMEGALINE IBMS BACKEND"
-        );
+      console.log("OMEGALINE IBMS BACKEND");
 
-        console.log(
-          `Environment: ${NODE_ENV}`
-        );
+      console.log(`Environment: ${NODE_ENV}`);
 
-        console.log(
-          `Server: http://${HOST}:${PORT}`
-        );
+      console.log(`Server: http://${HOST}:${PORT}`);
 
-        console.log(
-          `Database: ${process.env.DB_DATABASE}`
-        );
+      console.log(`Database: ${process.env.DB_DATABASE}`);
 
-        console.log(
-          "Mixing API: /api/mixing"
-        );
+      console.log("Mixing API: /api/mixing");
 
-        console.log(
-          "=================================="
-        );
+      console.log("==================================");
 
-        try {
-          startAutoSync();
+      try {
+        startAutoSync();
+      } catch (error) {
+        console.error("Automatic sync startup failed:", error.message);
 
-        } catch (error) {
-          console.error(
-            "Automatic sync startup failed:",
-            error.message
-          );
-
-          void shutdown("AUTO_SYNC_ERROR", 1);
-        }
+        void shutdown("AUTO_SYNC_ERROR", 1);
       }
-    );
+    });
 
     server.on(
       "error",
 
       (error) => {
-        console.error(
-          "Server error:",
-          error.message
-        );
+        console.error("Server error:", error.message);
 
         void shutdown("SERVER_ERROR", 1);
-      }
+      },
     );
-
   } catch (error) {
-    console.error(
-      "Unable to start backend:",
-      error.message
-    );
+    console.error("Unable to start backend:", error.message);
 
     await shutdown("STARTUP_ERROR", 1);
   }
@@ -400,17 +301,12 @@ async function startServer() {
 // GRACEFUL SHUTDOWN
 // =========================================
 
-async function shutdown(
-  signal,
-  exitCode = 0
-) {
+async function shutdown(signal, exitCode = 0) {
   if (shuttingDown) return;
 
   shuttingDown = true;
 
-  console.log(
-    `Shutdown requested: ${signal}`
-  );
+  console.log(`Shutdown requested: ${signal}`);
 
   try {
     // Stop scheduling additional sync work.
@@ -420,32 +316,24 @@ async function shutdown(
     // Wait for active HTTP requests.
 
     if (server?.listening) {
-      await new Promise(
-        (resolve, reject) => {
-          server.close((error) => {
-            if (error) {
-              reject(error);
-            } else {
-              resolve();
-            }
-          });
-        }
-      );
+      await new Promise((resolve, reject) => {
+        server.close((error) => {
+          if (error) {
+            reject(error);
+          } else {
+            resolve();
+          }
+        });
+      });
     }
 
     await closeDB();
 
-    console.log(
-      "Backend shutdown completed."
-    );
+    console.log("Backend shutdown completed.");
 
     process.exit(exitCode);
-
   } catch (error) {
-    console.error(
-      "Shutdown error:",
-      error.message
-    );
+    console.error("Shutdown error:", error.message);
 
     process.exit(1);
   }
