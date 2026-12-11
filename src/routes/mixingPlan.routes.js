@@ -1,6 +1,13 @@
 import express from "express";
 import { connectDB } from "../config/db.js";
 import { previewMixing } from "../services/mixing.service.js";
+import {
+  makePlanPreview,
+  savePlan,
+  openPlan,
+} from "../services/savedMixingPlan.service.js";
+
+import { confirmPacked } from "../services/confirmPacked.service.js";
 
 const router = express.Router();
 
@@ -272,6 +279,7 @@ router.post("/preview", async (req, res) => {
 
     const used = new Set();
     const rows = [];
+    const transfers = [];
 
     for (const [index, move] of moves.entries()) {
       if (
@@ -315,6 +323,10 @@ router.post("/preview", async (req, res) => {
 
       const line = preview.movements[0];
 
+      // Preserve the reviewed quantities and content versions for the
+      // future Confirm packed step.
+      transfers.push(preview.transferPayload);
+
       rows.push({
         sourceHU: preview.source.hu,
         destinationHU: preview.destination.hu,
@@ -327,11 +339,34 @@ router.post("/preview", async (req, res) => {
       });
     }
 
-    res.json({
-      status: "success",
-      generatedAt: new Date().toISOString(),
-      data: rows,
-    });
+    res.json(makePlanPreview(rows, transfers));
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.post("/save", async (req, res) => {
+  try {
+    const plan = await savePlan(req.body?.previewTicket);
+    res.json(plan);
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.get("/saved/:planId", async (req, res) => {
+  try {
+    const plan = await openPlan(req.params.planId);
+    res.json(plan);
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.post("/saved/:planId/confirm-packed", async (req, res) => {
+  try {
+    const result = await confirmPacked(req.params.planId);
+    res.json({ status: "success", ...result });
   } catch (error) {
     sendError(res, error);
   }

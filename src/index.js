@@ -82,6 +82,8 @@ app.use(
 // REQUEST BODY PARSING
 // =========================================
 
+app.use("/api/mixing-plans/save", express.json({ limit: "5mb" }));
+
 app.use(
   express.json({
     limit: "2mb",
