@@ -30,7 +30,7 @@ export async function confirmPacked(rawId) {
     await tx.begin();
     active = true;
 
-    // Lock this plan until all its stock changes and status are committed.
+    // Lock this plan until its stock changes and completion status commit.
     const lookup = await tx.request().input("id", sql.UniqueIdentifier, planId)
       .query(`
         IF DB_NAME() <> N'IBMS_TEST_DB'
@@ -43,7 +43,9 @@ export async function confirmPacked(rawId) {
 
     const plan = lookup.recordset[0];
 
-    if (!plan) throw failure(404, "Saved plan was not found.");
+    if (!plan) {
+      throw failure(404, "Saved plan was not found.");
+    }
 
     if (plan.plan_status === "COMPLETED") {
       await tx.commit();
@@ -71,8 +73,8 @@ export async function confirmPacked(rawId) {
     }
 
     for (const [index, move] of snapshot.transfers.entries()) {
-      // Always use the expected quantities and versions saved at preview.
-      // Use tx.request() so every move shares the plan's transaction.
+      // Each move uses the quantities and content versions saved at preview.
+      // tx.request() keeps every move inside the same plan transaction.
       const result = await tx
         .request()
         .input("request_id", sql.UniqueIdentifier, randomUUID())
@@ -100,11 +102,17 @@ export async function confirmPacked(rawId) {
 
     const updated = await tx.request().input("id", sql.UniqueIdentifier, planId)
       .query(`
+        DECLARE @finished TABLE (
+          completed_at datetime2(3)
+        );
+
         UPDATE dbo.mixing_plans
         SET plan_status = 'COMPLETED',
             completed_at = SYSUTCDATETIME()
-        OUTPUT inserted.completed_at
+        OUTPUT inserted.completed_at INTO @finished (completed_at)
         WHERE plan_id = @id AND plan_status = 'SAVED';
+
+        SELECT completed_at FROM @finished;
       `);
 
     if (!updated.recordset[0]) {

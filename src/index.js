@@ -36,6 +36,12 @@ import mixingPlanRoutes from "./routes/mixingPlan.routes.js";
 
 import mixingRoutes from "./routes/mixing.routes.js";
 
+import huOutRoutes from "./routes/huOut.routes.js";
+
+import stockSentHistoryRoutes from "./routes/stockSentHistory.routes.js";
+
+import reportsRoutes from "./routes/reports.routes.js";
+
 // =========================================
 // AUTOMATIC SYNCHRONIZATION
 // =========================================
@@ -188,6 +194,12 @@ app.use("/api/mixing", mixingRoutes);
 
 //================================
 app.use("/api/mergeable", mergeableRoutes);
+//================================
+app.use("/api/hu-out", huOutRoutes);
+//================================
+app.use("/api/stock-history", stockSentHistoryRoutes);
+//================================
+app.use("/api/reports", reportsRoutes);
 //================================
 app.use("/api/mixing-plans", mixingPlanRoutes);
 //=================================
