@@ -24,12 +24,13 @@ function signature(payload) {
   return createHmac("sha256", previewKey).update(payload).digest("base64url");
 }
 
-export function makePlanPreview(rows, transfers) {
+export function makePlanPreview(rows, transfers, baseline) {
   const planId = randomUUID();
   const generatedAt = new Date().toISOString();
 
   const snapshot = {
-    formatVersion: 1,
+    formatVersion: 2,
+    baseline,
     planId,
     generatedAt,
     data: rows,

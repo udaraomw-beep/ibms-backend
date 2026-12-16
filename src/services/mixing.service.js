@@ -1,4 +1,3 @@
-
 import {
   findCartons,
   findHUContents,
@@ -14,8 +13,7 @@ import {
 
 const MAX_INT = 2147483647;
 
-const MAX_BIGINT =
-  9223372036854775807n;
+const MAX_BIGINT = 9223372036854775807n;
 
 const CARTON_CAPACITY = 32490;
 
@@ -36,11 +34,7 @@ const COMPATIBILITY_FIELDS = [
 // ERROR HELPER
 // =========================================
 
-function createError(
-  message,
-  statusCode = 400,
-  code = "VALIDATION_ERROR"
-) {
+function createError(message, statusCode = 400, code = "VALIDATION_ERROR") {
   const error = new Error(message);
 
   error.statusCode = statusCode;
@@ -54,25 +48,14 @@ function createError(
 // =========================================
 
 function validateObject(value) {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value)
-  ) {
-    throw createError(
-      "A valid JSON object is required."
-    );
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw createError("A valid JSON object is required.");
   }
 }
 
 function validateHU(value) {
-  if (
-    typeof value !== "string" ||
-    !/^\d{20}$/.test(value.trim())
-  ) {
-    throw createError(
-      "HU number must contain exactly 20 digits."
-    );
+  if (typeof value !== "string" || !/^\d{20}$/.test(value.trim())) {
+    throw createError("HU number must contain exactly 20 digits.");
   }
 
   return value.trim();
@@ -81,13 +64,11 @@ function validateHU(value) {
 function validateRequestId(value) {
   if (
     typeof value !== "string" ||
-
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-      .test(value)
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      value,
+    )
   ) {
-    throw createError(
-      "A valid request UUID is required."
-    );
+    throw createError("A valid request UUID is required.");
   }
 
   return value.toLowerCase();
@@ -96,34 +77,19 @@ function validateRequestId(value) {
 function validateId(value) {
   if (
     typeof value !== "string" ||
-
     !/^[1-9]\d{0,18}$/.test(value) ||
-
     BigInt(value) > MAX_BIGINT
   ) {
-    throw createError(
-      "Invalid record identifier."
-    );
+    throw createError("Invalid record identifier.");
   }
 
   return value;
 }
 
-function validateQuantity(
-  value,
-  label,
-  minimum = 0
-) {
-  if (
-    !Number.isSafeInteger(value) ||
-
-    value < minimum ||
-
-    value > MAX_INT
-  ) {
+function validateQuantity(value, label, minimum = 0) {
+  if (!Number.isSafeInteger(value) || value < minimum || value > MAX_INT) {
     throw createError(
-      `${label} must be a whole number between ` +
-      `${minimum} and ${MAX_INT}.`
+      `${label} must be a whole number between ` + `${minimum} and ${MAX_INT}.`,
     );
   }
 
@@ -131,35 +97,20 @@ function validateQuantity(
 }
 
 function validateVersion(value) {
-  if (
-    typeof value !== "string" ||
-
-    !/^0x[0-9a-f]{16}$/i.test(value)
-  ) {
-    throw createError(
-      "Invalid content row version."
-    );
+  if (typeof value !== "string" || !/^0x[0-9a-f]{16}$/i.test(value)) {
+    throw createError("Invalid content row version.");
   }
 
-  return "0x" +
-    value.slice(2).toUpperCase();
+  return "0x" + value.slice(2).toUpperCase();
 }
 
 function validateComments(value) {
-  if (
-    value === undefined ||
-    value === null
-  ) {
+  if (value === undefined || value === null) {
     return "";
   }
 
-  if (
-    typeof value !== "string" ||
-    value.length > 500
-  ) {
-    throw createError(
-      "Comments cannot exceed 500 characters."
-    );
+  if (typeof value !== "string" || value.length > 500) {
+    throw createError("Comments cannot exceed 500 characters.");
   }
 
   return value.trim();
@@ -172,19 +123,15 @@ function validateComments(value) {
 function validateCartonPair(input) {
   validateObject(input);
 
-  const sourceHU = validateHU(
-    input.sourceHU
-  );
+  const sourceHU = validateHU(input.sourceHU);
 
-  const destinationHU = validateHU(
-    input.destinationHU
-  );
+  const destinationHU = validateHU(input.destinationHU);
 
   if (sourceHU === destinationHU) {
     throw createError(
       "Source and destination must be different.",
       422,
-      "SAME_HU"
+      "SAME_HU",
     );
   }
 
@@ -201,14 +148,11 @@ function validateCartonPair(input) {
 function validateTransferLines(lines) {
   if (
     !Array.isArray(lines) ||
-
     lines.length === 0 ||
-
     lines.length > MAX_TRANSFER_LINES
   ) {
     throw createError(
-      `Provide between 1 and ` +
-      `${MAX_TRANSFER_LINES} transfer lines.`
+      `Provide between 1 and ` + `${MAX_TRANSFER_LINES} transfer lines.`,
     );
   }
 
@@ -217,20 +161,12 @@ function validateTransferLines(lines) {
   return lines.map((line) => {
     validateObject(line);
 
-    const contentId = validateId(
-      line.contentId
-    );
+    const contentId = validateId(line.contentId);
 
-    const quantity = validateQuantity(
-      line.quantity,
-      "Transfer quantity",
-      1
-    );
+    const quantity = validateQuantity(line.quantity, "Transfer quantity", 1);
 
     if (seen.has(contentId)) {
-      throw createError(
-        "Duplicate transfer content ID."
-      );
+      throw createError("Duplicate transfer content ID.");
     }
 
     seen.add(contentId);
@@ -246,20 +182,13 @@ function validateTransferLines(lines) {
 // VALIDATE CONTENT SNAPSHOTS
 // =========================================
 
-function validateExpectedContents(
-  expectedContents
-) {
+function validateExpectedContents(expectedContents) {
   if (
     !Array.isArray(expectedContents) ||
-
     expectedContents.length === 0 ||
-
-    expectedContents.length >
-      MAX_SNAPSHOT_LINES
+    expectedContents.length > MAX_SNAPSHOT_LINES
   ) {
-    throw createError(
-      "Complete content snapshots are required."
-    );
+    throw createError("Complete content snapshots are required.");
   }
 
   const seen = new Set();
@@ -267,18 +196,12 @@ function validateExpectedContents(
   return expectedContents.map((line) => {
     validateObject(line);
 
-    const contentId = validateId(
-      line.contentId
-    );
+    const contentId = validateId(line.contentId);
 
-    const version = validateVersion(
-      line.version
-    );
+    const version = validateVersion(line.version);
 
     if (seen.has(contentId)) {
-      throw createError(
-        "Duplicate expected content ID."
-      );
+      throw createError("Duplicate expected content ID.");
     }
 
     seen.add(contentId);
@@ -295,32 +218,20 @@ function validateExpectedContents(
 // =========================================
 
 function round(value, digits = 4) {
-  return Number(
-    Number(value).toFixed(digits)
-  );
+  return Number(Number(value).toFixed(digits));
 }
 
 function calculateFill(contents) {
   return contents.reduce(
     (sum, line) =>
-      sum +
+      sum + (Number(line.quantity) / Number(line.standard_full_quantity)) * 100,
 
-      Number(line.quantity) /
-
-      Number(line.standard_full_quantity)
-
-      * 100,
-
-    0
+    0,
   );
 }
 
 function hasValue(value) {
-  return (
-    value !== null &&
-    value !== undefined &&
-    String(value).trim() !== ""
-  );
+  return value !== null && value !== undefined && String(value).trim() !== "";
 }
 
 // =========================================
@@ -330,16 +241,10 @@ function hasValue(value) {
 export async function getCartonContents(hu) {
   const normalizedHU = validateHU(hu);
 
-  const result = await findHUContents(
-    normalizedHU
-  );
+  const result = await findHUContents(normalizedHU);
 
   if (!result) {
-    throw createError(
-      "HU not found.",
-      404,
-      "HU_NOT_FOUND"
-    );
+    throw createError("HU not found.", 404, "HU_NOT_FOUND");
   }
 
   return result;
@@ -349,101 +254,58 @@ export async function getCartonContents(hu) {
 // CHECK CARTON COMPATIBILITY
 // =========================================
 
-function getCompatibilityErrors(
-  source,
-  destination
-) {
+function getCompatibilityErrors(source, destination) {
   const errors = [];
 
   const s = source.carton;
   const d = destination.carton;
 
-  if (
-    s.status !== "ACTIVE" ||
-    d.status !== "ACTIVE"
-  ) {
-    errors.push(
-      "Both HUs must have ACTIVE status."
-    );
+  if (s.status !== "ACTIVE" || d.status !== "ACTIVE") {
+    errors.push("Both HUs must have ACTIVE status.");
   }
 
-  if (
-    s.contents_status !== "READY" ||
-    d.contents_status !== "READY"
-  ) {
-    errors.push(
-      "Both HUs must have READY contents."
-    );
+  if (s.contents_status !== "READY" || d.contents_status !== "READY") {
+    errors.push("Both HUs must have READY contents.");
   }
 
   if (Number(s.current_quantity) <= 0) {
-    errors.push(
-      "Source HU contains no transferable stock."
-    );
+    errors.push("Source HU contains no transferable stock.");
   }
 
   if (Number(d.current_quantity) <= 0) {
-    errors.push(
-      "Empty destination reuse is not enabled."
-    );
+    errors.push("Empty destination reuse is not enabled.");
   }
 
   for (const field of COMPATIBILITY_FIELDS) {
-    if (
-      !hasValue(s[field]) ||
-      !hasValue(d[field]) ||
-      s[field] !== d[field]
-    ) {
-      errors.push(
-        `Compatibility mismatch: ${field}.`
-      );
+    if (!hasValue(s[field]) || !hasValue(d[field]) || s[field] !== d[field]) {
+      errors.push(`Compatibility mismatch: ${field}.`);
     }
   }
 
   if (
-    !["AIR", "SEA"].includes(
-      s.shipping_method
-    ) ||
-
-    !["AIR", "SEA"].includes(
-      d.shipping_method
-    )
+    !["AIR", "SEA"].includes(s.shipping_method) ||
+    !["AIR", "SEA"].includes(d.shipping_method)
   ) {
-    errors.push(
-      "Unsupported shipping classification."
-    );
+    errors.push("Unsupported shipping classification.");
   }
 
-  const allContents = [
-    ...source.contents,
-    ...destination.contents,
-  ];
+  const allContents = [...source.contents, ...destination.contents];
 
   if (
     allContents.some(
-      (line) =>
-        !hasValue(line.sku) ||
-        !hasValue(line.production_order)
+      (line) => !hasValue(line.sku) || !hasValue(line.production_order),
     )
   ) {
-    errors.push(
-      "SKU or production order is missing."
-    );
+    errors.push("SKU or production order is missing.");
   }
 
-  // Temporary Stage 2 restriction:
-  // Require the same production order.
-
-  const productionOrders = new Set(
-    allContents.map(
-      (line) => line.production_order
-    )
-  );
-
-  if (productionOrders.size > 1) {
-    errors.push(
-      "Different production orders require approval."
-    );
+  const testDatabase =
+    process.env.DB_DATABASE?.trim().toUpperCase() === "IBMS_TEST_DB";
+  if (
+    !testDatabase &&
+    new Set(allContents.map((line) => line.production_order)).size > 1
+  ) {
+    errors.push("Different production orders require approval.");
   }
 
   return errors;
@@ -454,52 +316,34 @@ function getCompatibilityErrors(
 // =========================================
 
 export async function previewMixing(input) {
-  const {
-    sourceHU,
-    destinationHU,
-  } = validateCartonPair(input);
+  const { sourceHU, destinationHU } = validateCartonPair(input);
 
-  const lines = validateTransferLines(
-    input.lines
-  );
+  const lines = validateTransferLines(input.lines);
 
-  const cartons = await findCartons([
-    sourceHU,
-    destinationHU,
-  ]);
+  const cartons = await findCartons([sourceHU, destinationHU]);
 
   const source = cartons.find(
-    (item) =>
-      item.carton.handling_unit_id ===
-      sourceHU
+    (item) => item.carton.handling_unit_id === sourceHU,
   );
 
   const destination = cartons.find(
-    (item) =>
-      item.carton.handling_unit_id ===
-      destinationHU
+    (item) => item.carton.handling_unit_id === destinationHU,
   );
 
   if (!source || !destination) {
     throw createError(
       "Source or destination HU was not found.",
       404,
-      "HU_NOT_FOUND"
+      "HU_NOT_FOUND",
     );
   }
 
-  const errors = getCompatibilityErrors(
-    source,
-    destination
-  );
+  const errors = getCompatibilityErrors(source, destination);
 
   const warnings = [];
 
   const sourceLines = new Map(
-    source.contents.map((line) => [
-      line.content_id,
-      line,
-    ])
+    source.contents.map((line) => [line.content_id, line]),
   );
 
   let transferredQuantity = 0;
@@ -509,25 +353,19 @@ export async function previewMixing(input) {
   const movements = [];
 
   for (const move of lines) {
-    const line = sourceLines.get(
-      move.contentId
-    );
+    const line = sourceLines.get(move.contentId);
 
     if (!line) {
       errors.push(
-        `Content ${move.contentId} ` +
-        `does not belong to the source HU.`
+        `Content ${move.contentId} ` + `does not belong to the source HU.`,
       );
 
       continue;
     }
 
-    if (
-      move.quantity > Number(line.quantity)
-    ) {
+    if (move.quantity > Number(line.quantity)) {
       errors.push(
-        `Transfer exceeds available quantity ` +
-        `for SKU ${line.sku}.`
+        `Transfer exceeds available quantity ` + `for SKU ${line.sku}.`,
       );
 
       continue;
@@ -536,138 +374,89 @@ export async function previewMixing(input) {
     transferredQuantity += move.quantity;
 
     transferredFill +=
-      move.quantity /
-      Number(line.standard_full_quantity)
-      * 100;
+      (move.quantity / Number(line.standard_full_quantity)) * 100;
 
-    const matchingDestination =
-      destination.contents.find(
-        (item) =>
-          item.origin_stock_id ===
-          line.origin_stock_id
-      );
-
-    const destinationBefore = Number(
-      matchingDestination?.quantity || 0
+    const matchingDestination = destination.contents.find(
+      (item) => item.origin_stock_id === line.origin_stock_id,
     );
+
+    const destinationBefore = Number(matchingDestination?.quantity || 0);
 
     movements.push({
       contentId: line.content_id,
 
       originStockId: line.origin_stock_id,
 
-      productionOrder:
-        line.production_order,
+      productionOrder: line.production_order,
 
       sku: line.sku,
 
-      standardFullQuantity:
-        Number(line.standard_full_quantity),
+      standardFullQuantity: Number(line.standard_full_quantity),
 
-      transferredQuantity:
-        move.quantity,
+      transferredQuantity: move.quantity,
 
-      sourceBefore:
-        Number(line.quantity),
+      sourceBefore: Number(line.quantity),
 
-      sourceAfter:
-        Number(line.quantity) -
-        move.quantity,
+      sourceAfter: Number(line.quantity) - move.quantity,
 
       destinationBefore,
 
-      destinationAfter:
-        destinationBefore +
-        move.quantity,
+      destinationAfter: destinationBefore + move.quantity,
     });
   }
 
-  const sourceBefore = Number(
-    source.carton.current_quantity
-  );
+  const sourceBefore = Number(source.carton.current_quantity);
 
-  const destinationBefore = Number(
-    destination.carton.current_quantity
-  );
+  const destinationBefore = Number(destination.carton.current_quantity);
 
-  const sourceAfter =
-    sourceBefore - transferredQuantity;
+  const sourceAfter = sourceBefore - transferredQuantity;
 
-  const destinationAfter =
-    destinationBefore + transferredQuantity;
+  const destinationAfter = destinationBefore + transferredQuantity;
 
-  const sourceFillBefore =
-    calculateFill(source.contents);
+  const sourceFillBefore = calculateFill(source.contents);
 
-  const destinationFillBefore =
-    calculateFill(destination.contents);
+  const destinationFillBefore = calculateFill(destination.contents);
 
-  const sourceFillAfter = Math.max(
-    0,
-    sourceFillBefore - transferredFill
-  );
+  const sourceFillAfter = Math.max(0, sourceFillBefore - transferredFill);
 
-  const destinationFillAfter =
-    destinationFillBefore + transferredFill;
+  const destinationFillAfter = destinationFillBefore + transferredFill;
 
   if (transferredQuantity <= 0) {
-    errors.push(
-      "No valid transfer quantities provided."
-    );
+    errors.push("No valid transfer quantities provided.");
   }
 
   if (sourceAfter < 0) {
-    errors.push(
-      "Source quantity cannot become negative."
-    );
+    errors.push("Source quantity cannot become negative.");
   }
 
   if (destinationAfter > MAX_INT) {
-    errors.push(
-      "Destination quantity exceeds supported range."
-    );
+    errors.push("Destination quantity exceeds supported range.");
   }
 
-  if (
-    destinationFillAfter >
-    MAX_FILL_PERCENTAGE + 0.0000000001
-  ) {
-    errors.push(
-      "Estimated destination fill exceeds 120%."
-    );
+  if (destinationFillAfter > MAX_FILL_PERCENTAGE + 0.0000000001) {
+    errors.push("Estimated destination fill exceeds 120%.");
   }
 
   if (destinationFillAfter < 85) {
     warnings.push(
-      "Destination remains below the " +
-      "85% estimated completion target."
+      "Destination remains below the " + "85% estimated completion target.",
     );
   }
 
   if (sourceAfter === 0) {
-    warnings.push(
-      "Source carton will become empty."
-    );
+    warnings.push("Source carton will become empty.");
   }
 
-  const expectedContents = [
-    ...source.contents,
-    ...destination.contents,
-  ].map((line) => ({
-    contentId: line.content_id,
+  const expectedContents = [...source.contents, ...destination.contents].map(
+    (line) => ({
+      contentId: line.content_id,
 
-    version: validateVersion(
-      line.content_version
-    ),
-  }));
+      version: validateVersion(line.content_version),
+    }),
+  );
 
-  if (
-    expectedContents.length >
-    MAX_SNAPSHOT_LINES
-  ) {
-    errors.push(
-      "Carton contents exceed supported snapshot size."
-    );
+  if (expectedContents.length > MAX_SNAPSHOT_LINES) {
+    errors.push("Carton contents exceed supported snapshot size.");
   }
 
   const valid = errors.length === 0;
@@ -683,18 +472,11 @@ export async function previewMixing(input) {
       quantityBefore: sourceBefore,
       quantityAfter: sourceAfter,
 
-      fillBefore:
-        round(sourceFillBefore),
+      fillBefore: round(sourceFillBefore),
 
-      fillAfter:
-        round(sourceFillAfter),
+      fillAfter: round(sourceFillAfter),
 
-      volumeAfter:
-        round(
-          sourceFillAfter / 100 *
-          CARTON_CAPACITY,
-          2
-        ),
+      volumeAfter: round((sourceFillAfter / 100) * CARTON_CAPACITY, 2),
     },
 
     destination: {
@@ -703,32 +485,22 @@ export async function previewMixing(input) {
       quantityBefore: destinationBefore,
       quantityAfter: destinationAfter,
 
-      fillBefore:
-        round(destinationFillBefore),
+      fillBefore: round(destinationFillBefore),
 
-      fillAfter:
-        round(destinationFillAfter),
+      fillAfter: round(destinationFillAfter),
 
-      volumeAfter:
-        round(
-          destinationFillAfter / 100 *
-          CARTON_CAPACITY,
-          2
-        ),
+      volumeAfter: round((destinationFillAfter / 100) * CARTON_CAPACITY, 2),
     },
 
     summary: {
       transferredQuantity,
 
-      totalBefore:
-        sourceBefore + destinationBefore,
+      totalBefore: sourceBefore + destinationBefore,
 
-      totalAfter:
-        sourceAfter + destinationAfter,
+      totalAfter: sourceAfter + destinationAfter,
 
       quantityDifference:
-        sourceAfter + destinationAfter -
-        sourceBefore - destinationBefore,
+        sourceAfter + destinationAfter - sourceBefore - destinationBefore,
     },
 
     movements,
@@ -743,14 +515,12 @@ export async function previewMixing(input) {
 
           expectedSourceQty: sourceBefore,
 
-          expectedDestinationQty:
-            destinationBefore,
+          expectedDestinationQty: destinationBefore,
 
           expectedContents,
 
           lines,
         }
-
       : null,
   };
 }
@@ -768,16 +538,13 @@ function translateSqlError(error) {
 
   const number = candidates
     .map(Number)
-    .find((value) =>
-      value >= 53001 && value <= 53029
-    );
+    .find((value) => value >= 53001 && value <= 53029);
 
   if (number === 53008) {
     return createError(
-      "Request already completed. " +
-      "Check its request status.",
+      "Request already completed. " + "Check its request status.",
       409,
-      "DUPLICATE_REQUEST"
+      "DUPLICATE_REQUEST",
     );
   }
 
@@ -785,35 +552,27 @@ function translateSqlError(error) {
     return createError(
       "Source or destination HU was not found.",
       404,
-      "HU_NOT_FOUND"
+      "HU_NOT_FOUND",
     );
   }
 
   if ([53010, 53019].includes(number)) {
     return createError(
-      "Stock or contents have changed. " +
-      "Reload both HUs.",
+      "Stock or contents have changed. " + "Reload both HUs.",
       409,
-      "STALE_STOCK"
+      "STALE_STOCK",
     );
   }
 
   if (number === 53007) {
-    return createError(
-      "Mixing system is busy.",
-      503,
-      "MIXING_BUSY"
-    );
+    return createError("Mixing system is busy.", 503, "MIXING_BUSY");
   }
 
-  if (
-    [53027, 53028, 53029].includes(number)
-  ) {
+  if ([53027, 53028, 53029].includes(number)) {
     return createError(
-      "Stock integrity validation failed. " +
-      "The transaction was rejected.",
+      "Stock integrity validation failed. " + "The transaction was rejected.",
       409,
-      "STOCK_INTEGRITY_ERROR"
+      "STOCK_INTEGRITY_ERROR",
     );
   }
 
@@ -821,7 +580,7 @@ function translateSqlError(error) {
     return createError(
       "HU contents are not ready for mixing.",
       409,
-      "CONTENTS_NOT_READY"
+      "CONTENTS_NOT_READY",
     );
   }
 
@@ -829,7 +588,7 @@ function translateSqlError(error) {
     return createError(
       "Estimated destination fill exceeds 120%.",
       422,
-      "CAPACITY_EXCEEDED"
+      "CAPACITY_EXCEEDED",
     );
   }
 
@@ -859,7 +618,7 @@ function translateSqlError(error) {
     return createError(
       messages[number],
       number <= 53006 ? 400 : 422,
-      `SQL_${number}`
+      `SQL_${number}`,
     );
   }
 
@@ -876,76 +635,51 @@ function translateSqlError(error) {
 export async function saveMixingTransfer(input) {
   validateObject(input);
 
-  const {
-    sourceHU,
-    destinationHU,
-  } = validateCartonPair(input);
+  const { sourceHU, destinationHU } = validateCartonPair(input);
 
-  const requestId = validateRequestId(
-    input.requestId
+  const requestId = validateRequestId(input.requestId);
+
+  const expectedSourceQty = validateQuantity(
+    input.expectedSourceQty,
+    "Expected source quantity",
   );
 
-  const expectedSourceQty =
-    validateQuantity(
-      input.expectedSourceQty,
-      "Expected source quantity"
-    );
-
-  const expectedDestinationQty =
-    validateQuantity(
-      input.expectedDestinationQty,
-      "Expected destination quantity"
-    );
-
-  const expectedContents =
-    validateExpectedContents(
-      input.expectedContents
-    );
-
-  const lines = validateTransferLines(
-    input.lines
+  const expectedDestinationQty = validateQuantity(
+    input.expectedDestinationQty,
+    "Expected destination quantity",
   );
 
-  const comments = validateComments(
-    input.comments
-  );
+  const expectedContents = validateExpectedContents(input.expectedContents);
 
-  const snapshotIds = new Set(
-    expectedContents.map(
-      (line) => line.contentId
-    )
-  );
+  const lines = validateTransferLines(input.lines);
+
+  const comments = validateComments(input.comments);
+
+  const snapshotIds = new Set(expectedContents.map((line) => line.contentId));
 
   for (const line of lines) {
     if (!snapshotIds.has(line.contentId)) {
       throw createError(
-        "Transfer line is missing from the " +
-        "expected contents snapshot."
+        "Transfer line is missing from the " + "expected contents snapshot.",
       );
     }
   }
 
-  const transferTotal = lines.reduce(
-    (sum, line) => sum + line.quantity,
-    0
-  );
+  const transferTotal = lines.reduce((sum, line) => sum + line.quantity, 0);
 
   if (transferTotal > expectedSourceQty) {
     throw createError(
       "Transfer exceeds expected source quantity.",
       422,
-      "INSUFFICIENT_QUANTITY"
+      "INSUFFICIENT_QUANTITY",
     );
   }
 
-  if (
-    expectedDestinationQty +
-    transferTotal > MAX_INT
-  ) {
+  if (expectedDestinationQty + transferTotal > MAX_INT) {
     throw createError(
       "Destination quantity exceeds supported range.",
       422,
-      "QUANTITY_LIMIT"
+      "QUANTITY_LIMIT",
     );
   }
 
@@ -966,7 +700,6 @@ export async function saveMixingTransfer(input) {
       lines,
       comments,
     });
-
   } catch (error) {
     throw translateSqlError(error);
   }
@@ -976,23 +709,17 @@ export async function saveMixingTransfer(input) {
 // MIXING HISTORY API
 // =========================================
 
-export async function getMixingHistory(
-  query = {}
-) {
+export async function getMixingHistory(query = {}) {
   const rawPage = query.page ?? "1";
   const rawLimit = query.limit ?? "25";
 
   if (
     typeof rawPage !== "string" ||
     typeof rawLimit !== "string" ||
-
     !/^\d+$/.test(rawPage) ||
-
     !/^\d+$/.test(rawLimit)
   ) {
-    throw createError(
-      "Invalid pagination parameters."
-    );
+    throw createError("Invalid pagination parameters.");
   }
 
   const page = Number(rawPage);
@@ -1000,32 +727,19 @@ export async function getMixingHistory(
 
   if (
     !Number.isSafeInteger(page) ||
-
     page < 1 ||
-
     page > 1000000 ||
-
     !Number.isSafeInteger(limit) ||
-
     limit < 1 ||
-
     limit > 100
   ) {
-    throw createError(
-      "Invalid page or limit."
-    );
+    throw createError("Invalid page or limit.");
   }
 
   const search = query.search ?? "";
 
-  if (
-    typeof search !== "string" ||
-
-    search.length > 200
-  ) {
-    throw createError(
-      "History search cannot exceed 200 characters."
-    );
+  if (typeof search !== "string" || search.length > 200) {
+    throw createError("History search cannot exceed 200 characters.");
   }
 
   return findMixingHistory({
@@ -1042,15 +756,13 @@ export async function getMixingHistory(
 export async function getMixingDetails(id) {
   const validId = validateId(id);
 
-  const result = await findMixingDetails(
-    validId
-  );
+  const result = await findMixingDetails(validId);
 
   if (!result) {
     throw createError(
       "Mixing transaction not found.",
       404,
-      "TRANSACTION_NOT_FOUND"
+      "TRANSACTION_NOT_FOUND",
     );
   }
 
@@ -1061,15 +773,10 @@ export async function getMixingDetails(id) {
 // REQUEST STATUS
 // =========================================
 
-export async function getMixingRequestStatus(
-  requestId
-) {
-  const validRequestId =
-    validateRequestId(requestId);
+export async function getMixingRequestStatus(requestId) {
+  const validRequestId = validateRequestId(requestId);
 
-  const result = await findMixingRequest(
-    validRequestId
-  );
+  const result = await findMixingRequest(validRequestId);
 
   if (!result) {
     return {

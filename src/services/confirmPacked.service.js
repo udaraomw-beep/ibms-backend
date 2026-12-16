@@ -10,6 +10,60 @@ function failure(statusCode, message) {
   return error;
 }
 
+async function lockedCarton(tx, hu) {
+  const result = await tx.request().input("hu", sql.NVarChar(30), hu).query(`
+    DECLARE @id bigint;
+    SELECT @id = id FROM dbo.hu_stock WITH (UPDLOCK, HOLDLOCK)
+    WHERE handling_unit_id = @hu;
+    SELECT current_quantity, brand, stock_segment, shipping_method, gsp, status
+    FROM dbo.hu_stock WHERE id = @id;
+    SELECT CONVERT(varchar(20), id) AS contentId,
+           CAST('0x' + CONVERT(varchar(16), CONVERT(binary(8), content_version), 2) AS varchar(18)) AS version
+    FROM dbo.hu_contents WITH (UPDLOCK, HOLDLOCK)
+    WHERE hu_stock_id = @id ORDER BY id;
+  `);
+  return { stock: result.recordsets[0][0], versions: result.recordsets[1] };
+}
+
+async function verifyBaseline(tx, snapshot) {
+  await tx.request().query(`
+    DECLARE @result int;
+    EXEC @result = sys.sp_getapplock @Resource = 'IBMS_MIXING_OPERATION',
+      @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 10000;
+    IF @result < 0 THROW 53007, 'Mixing system is busy. Retry later.', 1;
+  `);
+  const hus = new Set(
+    snapshot.transfers.flatMap((move) => [move.sourceHU, move.destinationHU]),
+  );
+  for (const hu of [...hus].sort()) {
+    const expected = snapshot.baseline?.[hu];
+    const { stock, versions } = await lockedCarton(tx, hu);
+    if (
+      !expected ||
+      !stock ||
+      stock.status !== "ACTIVE" ||
+      stock.current_quantity !== expected.quantity ||
+      JSON.stringify([
+        stock.brand,
+        stock.stock_segment,
+        stock.shipping_method,
+        stock.gsp,
+      ]) !== expected.group ||
+      versions.length !== expected.versions.length ||
+      versions.some(
+        (line, index) =>
+          line.contentId !== expected.versions[index].contentId ||
+          line.version !== expected.versions[index].version,
+      )
+    ) {
+      throw failure(
+        409,
+        `HU ${hu} changed after preview. Review current stock before packing.`,
+      );
+    }
+  }
+}
+
 export async function confirmPacked(rawId) {
   const planId = String(rawId ?? "").trim();
 
@@ -30,7 +84,7 @@ export async function confirmPacked(rawId) {
     await tx.begin();
     active = true;
 
-    // Lock this plan until its stock changes and completion status commit.
+    // Lock this plan until all its stock changes and status are committed.
     const lookup = await tx.request().input("id", sql.UniqueIdentifier, planId)
       .query(`
         IF DB_NAME() <> N'IBMS_TEST_DB'
@@ -43,9 +97,7 @@ export async function confirmPacked(rawId) {
 
     const plan = lookup.recordset[0];
 
-    if (!plan) {
-      throw failure(404, "Saved plan was not found.");
-    }
+    if (!plan) throw failure(404, "Saved plan was not found.");
 
     if (plan.plan_status === "COMPLETED") {
       await tx.commit();
@@ -63,7 +115,7 @@ export async function confirmPacked(rawId) {
 
     if (
       plan.plan_status !== "SAVED" ||
-      snapshot.formatVersion !== 1 ||
+      ![1, 2].includes(snapshot.formatVersion) ||
       !Array.isArray(snapshot.transfers) ||
       !Array.isArray(snapshot.data) ||
       snapshot.transfers.length === 0 ||
@@ -72,9 +124,16 @@ export async function confirmPacked(rawId) {
       throw failure(409, "This plan has no usable saved transfer snapshot.");
     }
 
+    if (snapshot.formatVersion === 2) await verifyBaseline(tx, snapshot);
+
     for (const [index, move] of snapshot.transfers.entries()) {
-      // Each move uses the quantities and content versions saved at preview.
-      // tx.request() keeps every move inside the same plan transaction.
+      let expectedContents = move.expectedContents;
+      if (snapshot.formatVersion === 2) {
+        // The baseline is locked. Earlier moves in this transaction can create new versions.
+        const source = await lockedCarton(tx, move.sourceHU);
+        const destination = await lockedCarton(tx, move.destinationHU);
+        expectedContents = [...source.versions, ...destination.versions];
+      }
       const result = await tx
         .request()
         .input("request_id", sql.UniqueIdentifier, randomUUID())
@@ -85,7 +144,7 @@ export async function confirmPacked(rawId) {
         .input(
           "expected_contents",
           sql.NVarChar(sql.MAX),
-          JSON.stringify(move.expectedContents),
+          JSON.stringify(expectedContents),
         )
         .input("lines", sql.NVarChar(sql.MAX), JSON.stringify(move.lines))
         .input(
@@ -102,14 +161,12 @@ export async function confirmPacked(rawId) {
 
     const updated = await tx.request().input("id", sql.UniqueIdentifier, planId)
       .query(`
-        DECLARE @finished TABLE (
-          completed_at datetime2(3)
-        );
+        DECLARE @finished TABLE (completed_at datetime2(3));
 
         UPDATE dbo.mixing_plans
         SET plan_status = 'COMPLETED',
             completed_at = SYSUTCDATETIME()
-        OUTPUT inserted.completed_at INTO @finished (completed_at)
+        OUTPUT inserted.completed_at INTO @finished
         WHERE plan_id = @id AND plan_status = 'SAVED';
 
         SELECT completed_at FROM @finished;
