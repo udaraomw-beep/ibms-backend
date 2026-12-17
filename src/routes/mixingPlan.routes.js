@@ -1,5 +1,5 @@
 import express from "express";
-import { connectDB } from "../config/db.js";
+import { connectDB, sql } from "../config/db.js";
 import { generateMoves, previewMoves } from "../services/planAllocation.js";
 import {
   makePlanPreview,
@@ -9,6 +9,9 @@ import {
 import { confirmPacked } from "../services/confirmPacked.service.js";
 
 const router = express.Router();
+
+const uuidPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 router.use((req, res, next) => {
   res.set("Cache-Control", "no-store");
@@ -107,6 +110,7 @@ async function loadCandidates() {
     }
 
     carton.fill += (quantity / full) * 100;
+
     carton.lines.push({
       contentId: row.content_id,
       sku: row.sku,
@@ -180,6 +184,7 @@ router.get("/saved", async (req, res) => {
         WITH (quantity int '$.quantity')
       ) AS counts
       WHERE p.plan_status = 'SAVED'
+        AND p.completed_at IS NULL
       ORDER BY p.saved_at DESC, p.plan_id;
     `);
 
@@ -204,6 +209,55 @@ router.post("/saved/:planId/confirm-packed", async (req, res) => {
     res.json({ status: "success", ...result });
   } catch (error) {
     sendError(res, error);
+  }
+});
+
+router.delete("/saved/:planId", async (req, res) => {
+  const { planId } = req.params;
+
+  if (!uuidPattern.test(planId)) {
+    return res.status(400).json({
+      status: "error",
+      message: "Invalid plan ID. Refresh the saved plans list.",
+    });
+  }
+
+  try {
+    const pool = await connectDB();
+
+    const result = await pool
+      .request()
+      .input("planId", sql.UniqueIdentifier, planId).query(`
+        IF DB_NAME() <> N'IBMS_TEST_DB'
+          THROW 51000, 'Test database required.', 1;
+
+        DELETE FROM dbo.mixing_plans
+        OUTPUT deleted.plan_id AS planId
+        WHERE plan_id = @planId
+          AND plan_status = 'SAVED'
+          AND completed_at IS NULL;
+      `);
+
+    if (!result.recordset?.length) {
+      return res.status(409).json({
+        status: "error",
+        message:
+          "This plan is no longer awaiting packing. Click Refresh list to see the current plans.",
+      });
+    }
+
+    return res.json({
+      status: "success",
+      planId: result.recordset[0].planId,
+    });
+  } catch (error) {
+    console.error("Delete saved mixing plan failed:", error.message);
+
+    return res.status(500).json({
+      status: "error",
+      message:
+        "Could not verify the deletion. Refresh the saved plans list before retrying.",
+    });
   }
 });
 
