@@ -1,6 +1,6 @@
 import express from "express";
 
-import { connectDB } from "../config/db.js";
+import { connectDB, sql } from "../config/db.js";
 
 import {
   getActiveStock,
@@ -120,6 +120,89 @@ router.get("/no-sto-summary", async (req, res) => {
     return res.status(500).json({
       status: "error",
       message: "Could not load the NO-STO carton count.",
+    });
+  }
+});
+
+router.post("/archive-empty-hus", async (req, res) => {
+  const { huNumbers, mode = "preview" } = req.body ?? {};
+
+  if (mode !== "preview" && mode !== "archive") {
+    return res.status(400).json({
+      status: "error",
+      message: 'Use mode "preview" or "archive".',
+    });
+  }
+
+  if (!Array.isArray(huNumbers) || huNumbers.length === 0) {
+    return res.status(400).json({
+      status: "error",
+      message: "Select at least one empty HU.",
+    });
+  }
+
+  // Keep barcode values as strings so all 20 digits are preserved.
+  const validHUs = huNumbers.every(
+    (hu) => typeof hu === "string" && hu.length === 20 && /^\d{20}$/.test(hu),
+  );
+
+  if (!validHUs) {
+    return res.status(400).json({
+      status: "error",
+      message: "Each HU number must be a string containing exactly 20 digits.",
+    });
+  }
+
+  const selectedHUs = [...new Set(huNumbers)];
+  const previewOnly = mode === "preview";
+
+  try {
+    const pool = await connectDB();
+
+    const result = await pool
+      .request()
+      .input("hu_numbers", sql.NVarChar(sql.MAX), JSON.stringify(selectedHUs))
+      .input("preview_only", sql.Bit, previewOnly)
+      .execute("dbo.usp_archive_empty_hus");
+
+    const rows = result.recordset;
+
+    if (!Array.isArray(rows) || rows.length !== selectedHUs.length) {
+      throw new Error("Archive procedure returned an unexpected result.");
+    }
+
+    const data = {
+      mode,
+      selected: selectedHUs.length,
+      eligible: rows.filter((row) => row.result === "ELIGIBLE").length,
+      blocked: rows.filter((row) => row.result === "BLOCKED").length,
+      archived: rows.filter((row) => row.result === "ARCHIVED").length,
+      rows,
+    };
+
+    if (!previewOnly && data.blocked > 0) {
+      return res.status(409).json({
+        status: "error",
+        message: "Archive cancelled. Check the reason beside each blocked HU.",
+        data,
+      });
+    }
+
+    return res.json({
+      status: "success",
+      message: previewOnly
+        ? "Preview complete. No HUs were archived."
+        : `${data.archived} empty HU${data.archived === 1 ? "" : "s"} archived.`,
+      data,
+    });
+  } catch (error) {
+    console.error("Empty HU archive request failed:", error.message);
+
+    return res.status(500).json({
+      status: "error",
+      message: previewOnly
+        ? "Could not preview the selected HUs."
+        : "Could not confirm the archive result. Refresh HU-Mixing before retrying.",
     });
   }
 });
