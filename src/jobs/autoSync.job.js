@@ -1,4 +1,3 @@
-
 import "dotenv/config";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -6,23 +5,17 @@ import path from "node:path";
 import { SOURCES } from "../config/sources.js";
 import { syncSources } from "../services/sync.service.js";
 
-// Source folder location
 const sourceFolder = path.resolve(
-  process.env.SOURCE_FOLDER || "../source-files"
+  process.env.SOURCE_FOLDER || "../source-files",
 );
 
-// Synchronization interval
-const configuredInterval = Number(
-  process.env.SYNC_INTERVAL_MS || 60000
-);
+const configuredInterval = Number(process.env.SYNC_INTERVAL_MS || 60000);
 
 const interval =
-  Number.isSafeInteger(configuredInterval) &&
-  configuredInterval >= 5000
+  Number.isSafeInteger(configuredInterval) && configuredInterval >= 5000
     ? configuredInterval
     : 60000;
 
-// Track observed and successfully imported file versions
 const observedFiles = new Map();
 const importedFiles = new Map();
 
@@ -30,108 +23,95 @@ let timer = null;
 let activeCheck = null;
 let running = false;
 
-// Identify the current file version
-async function getFileVersion(filePath) {
+async function getFileVersion(key) {
+  const filePath = path.join(sourceFolder, SOURCES[key].fileName);
   const stats = await fs.stat(filePath);
 
   if (!stats.isFile()) {
-    throw new Error("Source path is not a file");
+    throw new Error(`${SOURCES[key].fileName} is not a file`);
   }
 
   return `${stats.size}:${stats.mtimeMs}`;
 }
 
-// Check and synchronize changed source files
 async function checkSourceFiles() {
-  for (const [sourceKey, source] of Object.entries(SOURCES)) {
-    if (!running) break;
+  const versions = new Map();
+  const changedKeys = [];
+  let waitingForStability = false;
 
-    const filePath = path.join(
-      sourceFolder,
-      source.fileName
-    );
+  for (const key of Object.keys(SOURCES)) {
+    if (!running) return;
 
     try {
-      const currentVersion =
-        await getFileVersion(filePath);
+      const version = await getFileVersion(key);
+      const previousVersion = observedFiles.get(key);
 
-      const previousVersion =
-        observedFiles.get(sourceKey);
+      versions.set(key, version);
+      observedFiles.set(key, version);
 
-      observedFiles.set(
-        sourceKey,
-        currentVersion
-      );
+      if (importedFiles.get(key) === version) continue;
 
-      // Require two consecutive unchanged observations
-      if (previousVersion !== currentVersion) {
+      changedKeys.push(key);
+
+      if (previousVersion !== version) {
+        waitingForStability = true;
         console.log(
-          `[AutoSync] Observed ${source.fileName}. Waiting for stability.`
-        );
-
-        continue;
-      }
-
-      // Skip files already imported by this job
-      if (
-        importedFiles.get(sourceKey) === currentVersion
-      ) {
-        continue;
-      }
-
-      console.log(
-        `[AutoSync] Synchronizing ${source.fileName}...`
-      );
-
-      const result = await syncSources(sourceKey);
-
-      // Check whether the file changed during import
-      const latestVersion =
-        await getFileVersion(filePath);
-
-      if (latestVersion === currentVersion) {
-        importedFiles.set(
-          sourceKey,
-          currentVersion
-        );
-
-        console.log(
-          `[AutoSync] ${source.fileName}: ${result.totalImported} records imported.`
-        );
-      } else {
-        observedFiles.delete(sourceKey);
-
-        console.warn(
-          `[AutoSync] ${source.fileName} changed during import. It will be checked again.`
+          `[AutoSync] Waiting for ${SOURCES[key].fileName} to settle.`,
         );
       }
-
     } catch (error) {
-      // Manual synchronization may already be running
-      if (error.statusCode === 409) {
-        console.log(
-          "[AutoSync] Another synchronization is running. Retrying next cycle."
-        );
-
-        break;
-      }
-
       if (error.code === "ENOENT") {
-        observedFiles.delete(sourceKey);
+        // An established source may be getting replaced. Wait until
+        // it returns before importing another changed source.
+        if (importedFiles.has(key) || observedFiles.has(key)) {
+          waitingForStability = true;
+        }
+        continue;
       }
 
-      console.error(
-        `[AutoSync] ${source.fileName}: ${error.message}`
-      );
+      throw error;
     }
   }
-}
 
-// Schedule the next check after the current one finishes
-function scheduleNextCheck() {
-  if (!running) return;
+  if (!running || waitingForStability || changedKeys.length === 0) return;
 
-  timer = setTimeout(runCheck, interval);
+  async function verifyVersions() {
+    for (const key of Object.keys(SOURCES)) {
+      let currentVersion;
+
+      try {
+        currentVersion = await getFileVersion(key);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+
+      if (currentVersion !== versions.get(key)) {
+        throw new Error(
+          `${SOURCES[key].fileName} changed during reading. Retrying next cycle.`,
+        );
+      }
+    }
+  }
+
+  try {
+    const result = await syncSources(changedKeys, verifyVersions);
+
+    for (const key of changedKeys) {
+      importedFiles.set(key, versions.get(key));
+    }
+
+    console.log(
+      `[AutoSync] Imported ${result.totalImported} rows from ` +
+        `${changedKeys.length} source file(s).`,
+    );
+  } catch (error) {
+    if (error.statusCode === 409) {
+      console.log("[AutoSync] Another sync is running. Retrying next cycle.");
+      return;
+    }
+
+    throw error;
+  }
 }
 
 function runCheck() {
@@ -139,50 +119,30 @@ function runCheck() {
 
   activeCheck = checkSourceFiles()
     .catch((error) => {
-      console.error(
-        "[AutoSync] Check failed:",
-        error.message
-      );
+      console.error("[AutoSync] Check failed:", error.message);
     })
     .finally(() => {
       activeCheck = null;
-      scheduleNextCheck();
+
+      if (running) {
+        timer = setTimeout(runCheck, interval);
+      }
     });
 }
 
-// Start automatic synchronization
 export function startAutoSync() {
-  if (
-    process.env.AUTO_SYNC_ENABLED !== "true"
-  ) {
-    console.log(
-      "[AutoSync] Automatic synchronization disabled."
-    );
-
+  if (process.env.AUTO_SYNC_ENABLED !== "true") {
+    console.log("[AutoSync] Automatic file synchronization disabled.");
     return;
   }
 
   if (running) return;
 
   running = true;
-
-  console.log(
-    "[AutoSync] Automatic synchronization started."
-  );
-
-  console.log(
-    `[AutoSync] Check interval: ${interval / 1000} seconds`
-  );
-
-  console.log(
-    `[AutoSync] Source folder: ${sourceFolder}`
-  );
-
-  // Initial file observation
+  console.log(`[AutoSync] Watching ${sourceFolder} every ${interval / 1000}s.`);
   runCheck();
 }
 
-// Stop automatic synchronization
 export async function stopAutoSync() {
   running = false;
 
@@ -191,12 +151,9 @@ export async function stopAutoSync() {
     timer = null;
   }
 
-  // Allow an active import to finish before closing SQL Server
   if (activeCheck) {
     await activeCheck;
   }
 
-  console.log(
-    "[AutoSync] Automatic synchronization stopped."
-  );
+  console.log("[AutoSync] Stopped.");
 }

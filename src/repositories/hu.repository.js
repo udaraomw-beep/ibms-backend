@@ -1,14 +1,18 @@
-
 import { sql, connectDB } from "../config/db.js";
 
-// Retrieve main HU information
-export async function findMesHU(hu) {
-  const pool = await connectDB();
+async function createRequest(transaction) {
+  if (transaction) {
+    return new sql.Request(transaction);
+  }
 
-  const result = await pool
-    .request()
-    .input("hu", sql.VarChar(30), hu)
-    .query(`
+  const pool = await connectDB();
+  return pool.request();
+}
+
+export async function findMesHU(hu, transaction) {
+  const request = await createRequest(transaction);
+
+  const result = await request.input("hu", sql.VarChar(30), hu).query(`
       SELECT *
       FROM dbo.source_mes
       WHERE handling_unit_id = @hu
@@ -17,14 +21,10 @@ export async function findMesHU(hu) {
   return result.recordset[0] || null;
 }
 
-// Retrieve brand information
-export async function findMesBrand(hu) {
-  const pool = await connectDB();
+export async function findMesBrand(hu, transaction) {
+  const request = await createRequest(transaction);
 
-  const result = await pool
-    .request()
-    .input("hu", sql.VarChar(30), hu)
-    .query(`
+  const result = await request.input("hu", sql.VarChar(30), hu).query(`
       SELECT
         handling_unit_id,
         production_order,
@@ -37,16 +37,12 @@ export async function findMesBrand(hu) {
   return result.recordset[0] || null;
 }
 
-// Retrieve production order information
-export async function findProductionOrder(order) {
+export async function findProductionOrder(order, transaction) {
   if (!order) return null;
 
-  const pool = await connectDB();
+  const request = await createRequest(transaction);
 
-  const result = await pool
-    .request()
-    .input("order", sql.VarChar(30), order)
-    .query(`
+  const result = await request.input("order", sql.VarChar(30), order).query(`
       SELECT *
       FROM dbo.source_cos
       WHERE production_order = @order
@@ -55,17 +51,14 @@ export async function findProductionOrder(order) {
   return result.recordset[0] || null;
 }
 
-// Retrieve GSP and TPP information
-export async function findBatchDetails(material, batch) {
+export async function findBatchDetails(material, batch, transaction) {
   if (!material || !batch) return [];
 
-  const pool = await connectDB();
+  const request = await createRequest(transaction);
 
-  const result = await pool
-    .request()
+  const result = await request
     .input("material", sql.NVarChar(100), material)
-    .input("batch", sql.VarChar(30), batch)
-    .query(`
+    .input("batch", sql.VarChar(30), batch).query(`
       SELECT
         material_number,
         plant,
@@ -80,17 +73,14 @@ export async function findBatchDetails(material, batch) {
   return result.recordset;
 }
 
-// Retrieve matching STO records
-export async function findSTORecords(material, segment) {
+export async function findSTORecords(material, segment, transaction) {
   if (!material || !segment) return [];
 
-  const pool = await connectDB();
+  const request = await createRequest(transaction);
 
-  const result = await pool
-    .request()
+  const result = await request
     .input("material", sql.NVarChar(100), material)
-    .input("segment", sql.VarChar(20), segment)
-    .query(`
+    .input("segment", sql.VarChar(20), segment).query(`
       SELECT
         purchase_document,
         item_number,
@@ -101,27 +91,17 @@ export async function findSTORecords(material, segment) {
         delivered_quantity,
         delivery_date,
         deletion_indicator_raw,
-
         CASE
-          WHEN po_quantity IS NULL
-            OR delivered_quantity IS NULL
-          THEN NULL
-
+          WHEN po_quantity IS NULL OR delivered_quantity IS NULL
+            THEN NULL
           WHEN po_quantity > delivered_quantity
-          THEN po_quantity - delivered_quantity
-
+            THEN po_quantity - delivered_quantity
           ELSE 0
         END AS outstanding_quantity
-
       FROM dbo.source_sto
-
       WHERE material_number = @material
         AND requirement_segment = @segment
-
-      ORDER BY
-        delivery_date,
-        purchase_document,
-        item_number
+      ORDER BY delivery_date, purchase_document, item_number
     `);
 
   return result.recordset;
