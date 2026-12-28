@@ -368,6 +368,10 @@ router.get("/daily-report", async (req, res) => {
           i.handling_unit_id AS carton_hu,
           i.pieces AS carton_pieces,
           i.fill_percentage,
+          stock.stock_segment AS report_segment,
+          stock.gsp AS report_gsp,
+          stock.tpp AS report_tpp,
+          stock.shipping_method AS report_shipping,
           d.origin_hu,
           d.production_order,
           d.sku,
@@ -375,6 +379,8 @@ router.get("/daily-report", async (req, res) => {
         FROM dbo.hu_out_batches AS b
         JOIN dbo.hu_out_items AS i
           ON i.batch_id = b.batch_id
+        LEFT JOIN dbo.hu_stock AS stock
+          ON stock.id = i.hu_stock_id
         LEFT JOIN dbo.hu_out_sent_contents AS d
           ON d.batch_id = i.batch_id
          AND d.carton_stock_id = i.hu_stock_id
@@ -405,6 +411,10 @@ router.get("/daily-report", async (req, res) => {
           hu: row.carton_hu,
           pieces: Number(row.carton_pieces),
           fill: Number(row.fill_percentage),
+          segment: row.report_segment,
+          gsp: row.report_gsp,
+          tpp: row.report_tpp,
+          shipping: row.report_shipping,
           lines: [],
         };
 
