@@ -2,6 +2,7 @@ import express from "express";
 import { connectDB, sql } from "../config/db.js";
 
 const router = express.Router();
+
 const huPattern = /^\d{20}$/;
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -14,20 +15,19 @@ function validId(value) {
   return typeof value === "string" && uuidPattern.test(value);
 }
 
-router.use((req, res, next) => {
-  res.set("Cache-Control", "no-store");
+function deskError(message) {
+  return Object.assign(new Error(message), { deskConflict: true });
+}
 
-  if (process.env.DB_DATABASE?.trim().toUpperCase() !== "IBMS_TEST_DB") {
-    return res.status(403).json({
+function sendError(res, error) {
+  if (error.deskConflict) {
+    return res.status(409).json({
       status: "error",
-      message: "HU-Out requires IBMS_TEST_DB.",
+      code: "DESK_SCAN_REQUIRED",
+      message: error.message,
     });
   }
 
-  next();
-});
-
-function sendError(res, error) {
   const code = Number(error.number ?? error.originalError?.info?.number);
 
   if (code === 54401) {
@@ -54,6 +54,7 @@ function sendError(res, error) {
   }
 
   let status = 409;
+
   if ([54000, 54100, 54200, 54300].includes(code)) status = 403;
   if ([54003, 54102, 54201, 54301].includes(code)) status = 400;
   if ([54004, 54007].includes(code)) status = 404;
@@ -68,17 +69,134 @@ function sendError(res, error) {
 
 function firstRow(result) {
   const row = result.recordset?.[0];
-  if (!row) throw new Error("HU-Out procedure returned no result.");
+
+  if (!row) {
+    throw new Error("HU-Out procedure returned no result.");
+  }
+
   return row;
 }
 
-router.get("/queue", async (req, res) => {
+// db.js opens the pool using DB_DATABASE. Check the connected database
+// against that setting before using the pool for any HU-Out endpoint.
+router.use(async (_req, res, next) => {
+  res.set("Cache-Control", "no-store");
+
+  const expectedDatabase = process.env.DB_DATABASE?.trim();
+
+  if (!expectedDatabase || expectedDatabase.length > 128) {
+    return res.status(503).json({
+      status: "error",
+      message:
+        "Set DB_DATABASE to the IBMS database name in backend/.env and restart the backend.",
+    });
+  }
+
   try {
     const pool = await connectDB();
-    const result = await pool.request().query(`
-      IF DB_NAME() <> N'IBMS_TEST_DB'
-        THROW 54000, 'HU-Out requires IBMS_TEST_DB.', 1;
 
+    const result = await pool
+      .request()
+      .input("expectedDatabase", sql.NVarChar(128), expectedDatabase).query(`
+        SELECT
+          DB_NAME() AS actual_database,
+          CASE WHEN DB_NAME() = @expectedDatabase THEN 1 ELSE 0 END AS matches;
+      `);
+
+    const connection = firstRow(result);
+
+    if (connection.matches !== 1) {
+      console.error("HU-Out database mismatch:", {
+        configured: expectedDatabase,
+        connected: connection.actual_database,
+      });
+
+      return res.status(503).json({
+        status: "error",
+        message:
+          "The connected database differs from DB_DATABASE. Check backend/.env and restart the backend.",
+      });
+    }
+
+    res.locals.huOutPool = pool;
+  } catch (error) {
+    console.error("HU-Out database check failed:", error);
+
+    return res.status(503).json({
+      status: "error",
+      message:
+        "HU-Out could not connect to the configured database. Check the backend connection settings.",
+    });
+  }
+
+  return next();
+});
+
+async function inTransaction(pool, action) {
+  const transaction = pool.transaction();
+  let rolledBack = false;
+
+  transaction.on("rollback", () => {
+    rolledBack = true;
+  });
+
+  await transaction.begin();
+
+  try {
+    const result = await action(transaction);
+    await transaction.commit();
+    return result;
+  } catch (error) {
+    if (!rolledBack) {
+      try {
+        await transaction.rollback();
+      } catch (rollbackError) {
+        console.error("HU-Out rollback:", rollbackError);
+      }
+    }
+
+    throw error;
+  }
+}
+
+// HU-In and HU-Out use the same working-day desk resolver.
+async function readDesk(transaction) {
+  const result = await transaction.request().query(`
+    DECLARE @desk TABLE (
+      id int,
+      location_name nvarchar(100),
+      qr_value nvarchar(200),
+      is_active bit
+    );
+
+    INSERT INTO @desk
+    EXEC dbo.resolve_hu_in_desk @qrValue = N'DESK-01';
+
+    SELECT
+      d.id,
+      d.qr_value AS qrValue,
+      d.location_name AS locationName,
+      CONVERT(char(10), n.last_work_date, 23) AS workDate
+    FROM @desk AS d
+    JOIN dbo.desk_workday_number AS n ON n.desk_id = d.id
+    WHERE d.is_active = 1
+      AND n.last_work_date IS NOT NULL;
+  `);
+
+  const desk = result.recordset?.[0];
+
+  if (!desk) {
+    throw deskError(
+      "DESK-01 is inactive or its working-day numbering is missing.",
+    );
+  }
+
+  return desk;
+}
+
+router.get("/queue", async (_req, res) => {
+  try {
+    const result = await res.locals.huOutPool.request().query(`
       SELECT
         b.batch_id,
         i.queue_entry_id,
@@ -86,6 +204,8 @@ router.get("/queue", async (req, res) => {
         i.pieces,
         i.fill_percentage,
         i.desk_location_name,
+        i.hu_out_desk_location_id,
+        i.hu_out_desk_location_name,
         i.scanned_at
       FROM dbo.hu_out_batches AS b
       JOIN dbo.hu_out_items AS i ON i.batch_id = b.batch_id
@@ -93,15 +213,121 @@ router.get("/queue", async (req, res) => {
       ORDER BY i.scanned_at DESC, i.hu_stock_id DESC;
     `);
 
-    res.json({ status: "success", data: result.recordset });
+    return res.json({ status: "success", data: result.recordset });
   } catch (error) {
-    sendError(res, error);
+    return sendError(res, error);
   }
 });
 
-// One call checks all stickers collected so far for the current box.
+router.post("/desk", async (req, res) => {
+  const qrValue = req.body?.qrValue;
+
+  if (typeof qrValue !== "string" || qrValue.trim() !== "DESK-01") {
+    return res.status(400).json({
+      status: "error",
+      message: "Scan the DESK-01 QR.",
+    });
+  }
+
+  try {
+    const desk = await inTransaction(res.locals.huOutPool, readDesk);
+    return res.json({ status: "success", data: desk });
+  } catch (error) {
+    return sendError(res, error);
+  }
+});
+
+async function scanAtDesk(pool, deskSelection, executeScan) {
+  if (
+    deskSelection?.qrValue !== "DESK-01" ||
+    typeof deskSelection.workDate !== "string" ||
+    typeof deskSelection.locationName !== "string"
+  ) {
+    throw deskError("Scan DESK-01 before scanning a carton.");
+  }
+
+  return inTransaction(pool, async (transaction) => {
+    const desk = await readDesk(transaction);
+
+    if (
+      desk.workDate !== deskSelection.workDate ||
+      desk.locationName !== deskSelection.locationName
+    ) {
+      throw deskError("The working-day location changed. Scan DESK-01 again.");
+    }
+
+    // Match the lock order used by the sticker resolver. A mixed scan
+    // can resolve to a different destination HU from the first sticker.
+    const before = await transaction.request().query(`
+      DECLARE @lockResult int;
+
+      EXEC @lockResult = sys.sp_getapplock
+        @Resource = N'IBMS_MIXING_OPERATION',
+        @LockMode = 'Shared',
+        @LockOwner = 'Transaction',
+        @LockTimeout = 10000;
+
+      IF @lockResult < 0
+        THROW 54002, 'Mixing is busy. Retry the scan.', 1;
+
+      EXEC @lockResult = sys.sp_getapplock
+        @Resource = N'IBMS_HU_OUT_QUEUE',
+        @LockMode = 'Exclusive',
+        @LockOwner = 'Transaction',
+        @LockTimeout = 10000;
+
+      IF @lockResult < 0
+        THROW 54002, 'The outgoing queue is busy. Retry the scan.', 1;
+
+      SELECT i.queue_entry_id
+      FROM dbo.hu_out_items AS i
+      JOIN dbo.hu_out_batches AS b ON b.batch_id = i.batch_id
+      WHERE b.batch_status = 'OPEN';
+    `);
+
+    const row = firstRow(await executeScan(transaction.request()));
+
+    if (row.scan_result === "ADDED") {
+      const existingEntries = before.recordset.map(
+        (item) => item.queue_entry_id,
+      );
+
+      await transaction
+        .request()
+        .input("batch", sql.UniqueIdentifier, row.batch_id)
+        .input(
+          "existingEntries",
+          sql.NVarChar(sql.MAX),
+          JSON.stringify(existingEntries),
+        )
+        .input("deskId", sql.Int, desk.id)
+        .input("deskName", sql.NVarChar(100), desk.locationName).query(`
+          UPDATE i
+          SET
+            hu_out_desk_location_id = @deskId,
+            hu_out_desk_location_name = @deskName
+          FROM dbo.hu_out_items AS i
+          WHERE i.batch_id = @batch
+            AND NOT EXISTS (
+              SELECT 1
+              FROM OPENJSON(@existingEntries) AS previous
+              WHERE CONVERT(uniqueidentifier, previous.value) = i.queue_entry_id
+            );
+
+          IF @@ROWCOUNT <> 1
+            THROW 54501, 'Could not identify one newly queued carton.', 1;
+        `);
+
+      row.hu_out_desk_location_id = desk.id;
+      row.hu_out_desk_location_name = desk.locationName;
+    }
+
+    return row;
+  });
+}
+
 router.post("/resolve", async (req, res) => {
-  const { labels, chosenHU = null } = req.body ?? {};
+  const { labels, chosenHU = null, desk } = req.body ?? {};
 
   if (
     !Array.isArray(labels) ||
@@ -116,21 +342,20 @@ router.post("/resolve", async (req, res) => {
   }
 
   try {
-    const pool = await connectDB();
-    const result = await pool
-      .request()
-      .input(
-        "labels",
-        sql.NVarChar(sql.MAX),
-        JSON.stringify([...new Set(labels)]),
-      )
-      .input("chosen_hu", sql.VarChar(30), chosenHU)
-      .execute("dbo.usp_hu_out_resolve_labels");
-
-    const row = firstRow(result);
+    const row = await scanAtDesk(res.locals.huOutPool, desk, (request) =>
+      request
+        .input(
+          "labels",
+          sql.NVarChar(sql.MAX),
+          JSON.stringify([...new Set(labels)]),
+        )
+        .input("chosen_hu", sql.VarChar(30), chosenHU)
+        .execute("dbo.usp_hu_out_resolve_labels"),
+    );
 
     if (row.scan_result === "WAITING") {
       const options = JSON.parse(row.complete_options || "[]");
+
       return res.json({
         status: "success",
         data: {
@@ -141,16 +366,15 @@ router.post("/resolve", async (req, res) => {
       });
     }
 
-    res.json({ status: "success", data: row });
+    return res.json({ status: "success", data: row });
   } catch (error) {
-    sendError(res, error);
+    return sendError(res, error);
   }
 });
 
-// Preserve the previous endpoint for existing clients using migration 014.
 router.post("/scan", async (req, res) => {
+  const { labels, desk } = req.body ?? {};
   const hu = typeof req.body?.hu === "string" ? req.body.hu.trim() : "";
-  const labels = req.body?.labels;
 
   if (!validHU(hu)) {
     return res.status(400).json({
@@ -172,20 +396,20 @@ router.post("/scan", async (req, res) => {
   }
 
   try {
-    const pool = await connectDB();
-    const result = await pool
-      .request()
-      .input("hu", sql.VarChar(30), hu)
-      .input(
-        "labels",
-        sql.NVarChar(sql.MAX),
-        labels === undefined ? null : JSON.stringify([...new Set(labels)]),
-      )
-      .execute("dbo.usp_hu_out_scan_carton");
+    const row = await scanAtDesk(res.locals.huOutPool, desk, (request) =>
+      request
+        .input("hu", sql.VarChar(30), hu)
+        .input(
+          "labels",
+          sql.NVarChar(sql.MAX),
+          labels === undefined ? null : JSON.stringify([...new Set(labels)]),
+        )
+        .execute("dbo.usp_hu_out_scan_carton"),
+    );
 
-    res.json({ status: "success", data: firstRow(result) });
+    return res.json({ status: "success", data: row });
   } catch (error) {
-    sendError(res, error);
+    return sendError(res, error);
   }
 });
 
@@ -200,17 +424,16 @@ router.post("/return", async (req, res) => {
   }
 
   try {
-    const pool = await connectDB();
-    const result = await pool
+    const result = await res.locals.huOutPool
       .request()
       .input("hu", sql.VarChar(30), hu)
       .input("batch_id", sql.UniqueIdentifier, batchId)
       .input("queue_entry_id", sql.UniqueIdentifier, queueEntryId)
       .execute("dbo.usp_return_queued_hu");
 
-    res.json({ status: "success", data: firstRow(result) });
+    return res.json({ status: "success", data: firstRow(result) });
   } catch (error) {
-    sendError(res, error);
+    return sendError(res, error);
   }
 });
 
@@ -230,17 +453,16 @@ router.post("/send", async (req, res) => {
   }
 
   try {
-    const pool = await connectDB();
-    const result = await pool
+    const result = await res.locals.huOutPool
       .request()
       .input("action", sql.VarChar(10), "SEND")
       .input("batch_id", sql.UniqueIdentifier, batchId)
       .input("expected_count", sql.Int, expectedCount)
       .execute("dbo.usp_hu_out");
 
-    res.json({ status: "success", data: firstRow(result) });
+    return res.json({ status: "success", data: firstRow(result) });
   } catch (error) {
-    sendError(res, error);
+    return sendError(res, error);
   }
 });
 
@@ -248,10 +470,7 @@ router.get("/sent-carton-contents", async (req, res) => {
   const batchId = String(req.query.batchId ?? "").trim();
   const hu = String(req.query.hu ?? "").trim();
 
-  const validBatch =
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-  if (!validBatch.test(batchId) || !/^\d{20}$/.test(hu)) {
+  if (!validId(batchId) || !validHU(hu)) {
     return res.status(400).json({
       status: "error",
       message: "Select a sent carton from Stock Sent History.",
@@ -259,21 +478,16 @@ router.get("/sent-carton-contents", async (req, res) => {
   }
 
   try {
-    const pool = await connectDB();
-
-    const result = await pool
+    const result = await res.locals.huOutPool
       .request()
       .input("batch_id", sql.UniqueIdentifier, batchId)
       .input("hu", sql.VarChar(30), hu).query(`
-        SET NOCOUNT ON;
-
-        IF DB_NAME() <> N'IBMS_TEST_DB'
-          THROW 54000, 'HU-Out requires IBMS_TEST_DB.', 1;
-
         SELECT
           item.handling_unit_id AS carton_hu,
           item.batch_id,
           item.pieces AS carton_pieces,
+          item.desk_location_name,
+          item.hu_out_desk_location_name,
           saved.origin_hu,
           saved.production_order,
           saved.sku,
@@ -293,6 +507,7 @@ router.get("/sent-carton-contents", async (req, res) => {
       `);
 
     const rows = result.recordset;
+
     if (!rows.length) {
       return res.status(404).json({
         status: "error",
@@ -308,6 +523,8 @@ router.get("/sent-carton-contents", async (req, res) => {
         cartonHU: first.carton_hu,
         batchId: first.batch_id,
         pieces: first.carton_pieces,
+        huInLocation: first.desk_location_name,
+        huOutLocation: first.hu_out_desk_location_name,
         lines: rows
           .filter((row) => row.origin_hu !== null)
           .map((row) => ({
@@ -346,17 +563,9 @@ router.get("/daily-report", async (req, res) => {
   }
 
   try {
-    const pool = await connectDB();
-
-    const result = await pool.request().input("day", sql.VarChar(10), day)
-      .query(`
-        SET NOCOUNT ON;
-
-        IF DB_NAME() <> N'IBMS_TEST_DB'
-          THROW 54000, 'HU-Out requires IBMS_TEST_DB.', 1;
-
-        -- sent_at is stored as UTC. Sri Lanka midnight is 18:30 UTC
-        -- on the previous calendar day.
+    const result = await res.locals.huOutPool
+      .request()
+      .input("day", sql.VarChar(10), day).query(`
         DECLARE @local_day date = CONVERT(date, @day, 23);
         DECLARE @start_utc datetime2(3) =
           DATEADD(minute, -330, CONVERT(datetime2(3), @local_day));
@@ -367,6 +576,8 @@ router.get("/daily-report", async (req, res) => {
           CONVERT(char(8), DATEADD(minute, 330, b.sent_at), 108) AS sent_time,
           i.handling_unit_id AS carton_hu,
           i.pieces AS carton_pieces,
+          i.desk_location_name,
+          i.hu_out_desk_location_name,
           i.fill_percentage,
           stock.stock_segment AS report_segment,
           stock.gsp AS report_gsp,
@@ -377,10 +588,8 @@ router.get("/daily-report", async (req, res) => {
           d.sku,
           d.pieces AS line_pieces
         FROM dbo.hu_out_batches AS b
-        JOIN dbo.hu_out_items AS i
-          ON i.batch_id = b.batch_id
-        LEFT JOIN dbo.hu_stock AS stock
-          ON stock.id = i.hu_stock_id
+        JOIN dbo.hu_out_items AS i ON i.batch_id = b.batch_id
+        LEFT JOIN dbo.hu_stock AS stock ON stock.id = i.hu_stock_id
         LEFT JOIN dbo.hu_out_sent_contents AS d
           ON d.batch_id = i.batch_id
          AND d.carton_stock_id = i.hu_stock_id
@@ -410,6 +619,8 @@ router.get("/daily-report", async (req, res) => {
           sentTime: row.sent_time,
           hu: row.carton_hu,
           pieces: Number(row.carton_pieces),
+          huInLocation: row.desk_location_name,
+          huOutLocation: row.hu_out_desk_location_name,
           fill: Number(row.fill_percentage),
           segment: row.report_segment,
           gsp: row.report_gsp,
@@ -430,6 +641,7 @@ router.get("/daily-report", async (req, res) => {
           sku: row.sku,
           pieces: Number(row.line_pieces),
         });
+
         contentLines += 1;
       }
     }

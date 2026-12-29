@@ -48,6 +48,8 @@ import reportsRoutes from "./routes/reports.routes.js";
 
 import { startAutoSync, stopAutoSync } from "./jobs/autoSync.job.js";
 
+import deskSettingsRoutes from "./routes/deskSettings.routes.js";
+
 // =========================================
 // APPLICATION CONFIGURATION
 // =========================================
@@ -203,6 +205,9 @@ app.use("/api/reports", reportsRoutes);
 //================================
 app.use("/api/mixing-plans", mixingPlanRoutes);
 //=================================
+app.use("/api/settings", deskSettingsRoutes);
+
+//==================================
 
 // =========================================
 // 404 HANDLER
