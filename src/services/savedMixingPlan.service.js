@@ -7,12 +7,29 @@ import {
 
 import { connectDB, sql } from "../config/db.js";
 
-// A backend restart invalidates unsaved preview tickets.
-// Saved plans can still be opened by Plan ID.
+// Restarting the backend invalidates unsaved preview tickets.
+// Plans already saved in SQL Server can still be opened by Plan ID.
 const previewKey = randomBytes(32);
 
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// connectDB() selects the database configured by DB_DATABASE.
+// This check runs inside that database for both save and open.
+// Fresh installations have the marker created by Setup_IBMS_Vavuniya.sql.
+const checkPlanDatabaseSql = `
+  IF DB_NAME() NOT IN (N'IBMS_TEST_DB', N'IBMS_TEST_DB_2')
+     AND NOT EXISTS (
+       SELECT 1
+       FROM sys.extended_properties
+       WHERE class = 0
+         AND name = N'IBMS.Installation'
+         AND CONVERT(nvarchar(32), value) = N'IBMS'
+     )
+  BEGIN
+    THROW 51000, 'An installed IBMS database is required.', 1;
+  END;
+`;
 
 function planError(message, statusCode) {
   const error = new Error(message);
@@ -95,15 +112,14 @@ export async function savePlan(ticket) {
   const snapshot = JSON.parse(json);
   const pool = await connectDB();
 
-  // Repeated saves of the same preview return the existing plan.
+  // Repeated or concurrent saves of the same preview use the same Plan ID.
   const result = await pool
     .request()
     .input("plan_id", sql.UniqueIdentifier, snapshot.planId)
     .input("snapshot", sql.NVarChar(sql.MAX), json).query(`
       SET XACT_ABORT ON;
 
-      IF DB_NAME() <> N'IBMS_TEST_DB'
-        THROW 51000, 'Mixing plan trials require IBMS_TEST_DB.', 1;
+      ${checkPlanDatabaseSql}
 
       BEGIN TRY
         BEGIN TRANSACTION;
@@ -114,18 +130,30 @@ export async function savePlan(ticket) {
           WHERE plan_id = @plan_id
         )
         BEGIN
-          INSERT INTO dbo.mixing_plans (plan_id, snapshot_json)
-          VALUES (@plan_id, @snapshot);
+          INSERT INTO dbo.mixing_plans (
+            plan_id,
+            snapshot_json
+          )
+          VALUES (
+            @plan_id,
+            @snapshot
+          );
         END;
 
         COMMIT TRANSACTION;
       END TRY
       BEGIN CATCH
-        IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+        IF XACT_STATE() <> 0
+          ROLLBACK TRANSACTION;
+
         THROW;
       END CATCH;
 
-      SELECT saved_at, completed_at, plan_status, snapshot_json
+      SELECT
+        saved_at,
+        completed_at,
+        plan_status,
+        snapshot_json
       FROM dbo.mixing_plans
       WHERE plan_id = @plan_id;
     `);
@@ -145,10 +173,13 @@ export async function openPlan(value) {
   const result = await pool
     .request()
     .input("plan_id", sql.UniqueIdentifier, planId).query(`
-      IF DB_NAME() <> N'IBMS_TEST_DB'
-        THROW 51000, 'Mixing plan trials require IBMS_TEST_DB.', 1;
+      ${checkPlanDatabaseSql}
 
-      SELECT saved_at, completed_at, plan_status, snapshot_json
+      SELECT
+        saved_at,
+        completed_at,
+        plan_status,
+        snapshot_json
       FROM dbo.mixing_plans
       WHERE plan_id = @plan_id;
     `);

@@ -30,6 +30,14 @@ function sendError(res, error) {
 
   const code = Number(error.number ?? error.originalError?.info?.number);
 
+  if (code === 51712 || code === 51715) {
+    return res.status(403).json({
+      status: "error",
+      code,
+      message: error.message,
+    });
+  }
+
   if (code === 54401) {
     return res.status(409).json({
       status: "error",
@@ -77,8 +85,7 @@ function firstRow(result) {
   return row;
 }
 
-// db.js opens the pool using DB_DATABASE. Check the connected database
-// against that setting before using the pool for any HU-Out endpoint.
+// Verify the active connection against the database selected in .env.
 router.use(async (_req, res, next) => {
   res.set("Cache-Control", "no-store");
 
@@ -131,6 +138,20 @@ router.use(async (_req, res, next) => {
 
   return next();
 });
+
+// requireAuth in index.js supplies req.user from the signed-in session.
+function requireActor(req, res, next) {
+  const id = Number(req.user?.id);
+
+  if (!Number.isInteger(id) || id < 1 || id > 2147483647) {
+    return res.status(401).json({
+      status: "error",
+      message: "Please sign in before using HU-Out.",
+    });
+  }
+
+  return next();
+}
 
 async function inTransaction(pool, action) {
   const transaction = pool.transaction();
@@ -237,7 +258,7 @@ router.post("/desk", async (req, res) => {
   }
 });
 
-async function scanAtDesk(pool, deskSelection, executeScan) {
+async function scanAtDesk(pool, deskSelection, actorId, executeScan) {
   if (
     deskSelection?.qrValue !== "DESK-01" ||
     typeof deskSelection.workDate !== "string" ||
@@ -256,8 +277,8 @@ async function scanAtDesk(pool, deskSelection, executeScan) {
       throw deskError("The working-day location changed. Scan DESK-01 again.");
     }
 
-    // Match the lock order used by the sticker resolver. A mixed scan
-    // can resolve to a different destination HU from the first sticker.
+    // A mixed-carton scan can resolve to a different destination HU from
+    // the first sticker. Identify the actual new entry under the queue lock.
     const before = await transaction.request().query(`
       DECLARE @lockResult int;
 
@@ -294,6 +315,7 @@ async function scanAtDesk(pool, deskSelection, executeScan) {
 
       await transaction
         .request()
+        .input("actorId", sql.Int, actorId)
         .input("batch", sql.UniqueIdentifier, row.batch_id)
         .input(
           "existingEntries",
@@ -302,10 +324,13 @@ async function scanAtDesk(pool, deskSelection, executeScan) {
         )
         .input("deskId", sql.Int, desk.id)
         .input("deskName", sql.NVarChar(100), desk.locationName).query(`
+          DECLARE @added TABLE (entry_id uniqueidentifier NOT NULL);
+
           UPDATE i
           SET
             hu_out_desk_location_id = @deskId,
             hu_out_desk_location_name = @deskName
+          OUTPUT inserted.queue_entry_id INTO @added (entry_id)
           FROM dbo.hu_out_items AS i
           WHERE i.batch_id = @batch
             AND NOT EXISTS (
@@ -314,8 +339,15 @@ async function scanAtDesk(pool, deskSelection, executeScan) {
               WHERE CONVERT(uniqueidentifier, previous.value) = i.queue_entry_id
             );
 
-          IF @@ROWCOUNT <> 1
+          IF (SELECT COUNT(*) FROM @added) <> 1
             THROW 54501, 'Could not identify one newly queued carton.', 1;
+
+          DECLARE @entry uniqueidentifier = (SELECT entry_id FROM @added);
+
+          EXEC dbo.usp_ibms_record_hu_out_queued
+            @actor_user_id = @actorId,
+            @batch_id = @batch,
+            @queue_entry_id = @entry;
         `);
 
       row.hu_out_desk_location_id = desk.id;
@@ -326,7 +358,7 @@ async function scanAtDesk(pool, deskSelection, executeScan) {
   });
 }
 
-router.post("/resolve", async (req, res) => {
+router.post("/resolve", requireActor, async (req, res) => {
   const { labels, chosenHU = null, desk } = req.body ?? {};
 
   if (
@@ -342,15 +374,19 @@ router.post("/resolve", async (req, res) => {
   }
 
   try {
-    const row = await scanAtDesk(res.locals.huOutPool, desk, (request) =>
-      request
-        .input(
-          "labels",
-          sql.NVarChar(sql.MAX),
-          JSON.stringify([...new Set(labels)]),
-        )
-        .input("chosen_hu", sql.VarChar(30), chosenHU)
-        .execute("dbo.usp_hu_out_resolve_labels"),
+    const row = await scanAtDesk(
+      res.locals.huOutPool,
+      desk,
+      req.user.id,
+      (request) =>
+        request
+          .input(
+            "labels",
+            sql.NVarChar(sql.MAX),
+            JSON.stringify([...new Set(labels)]),
+          )
+          .input("chosen_hu", sql.VarChar(30), chosenHU)
+          .execute("dbo.usp_hu_out_resolve_labels"),
     );
 
     if (row.scan_result === "WAITING") {
@@ -372,7 +408,7 @@ router.post("/resolve", async (req, res) => {
   }
 });
 
-router.post("/scan", async (req, res) => {
+router.post("/scan", requireActor, async (req, res) => {
   const { labels, desk } = req.body ?? {};
   const hu = typeof req.body?.hu === "string" ? req.body.hu.trim() : "";
 
@@ -396,15 +432,19 @@ router.post("/scan", async (req, res) => {
   }
 
   try {
-    const row = await scanAtDesk(res.locals.huOutPool, desk, (request) =>
-      request
-        .input("hu", sql.VarChar(30), hu)
-        .input(
-          "labels",
-          sql.NVarChar(sql.MAX),
-          labels === undefined ? null : JSON.stringify([...new Set(labels)]),
-        )
-        .execute("dbo.usp_hu_out_scan_carton"),
+    const row = await scanAtDesk(
+      res.locals.huOutPool,
+      desk,
+      req.user.id,
+      (request) =>
+        request
+          .input("hu", sql.VarChar(30), hu)
+          .input(
+            "labels",
+            sql.NVarChar(sql.MAX),
+            labels === undefined ? null : JSON.stringify([...new Set(labels)]),
+          )
+          .execute("dbo.usp_hu_out_scan_carton"),
     );
 
     return res.json({ status: "success", data: row });
@@ -413,7 +453,7 @@ router.post("/scan", async (req, res) => {
   }
 });
 
-router.post("/return", async (req, res) => {
+router.post("/return", requireActor, async (req, res) => {
   const { hu, batchId, queueEntryId } = req.body ?? {};
 
   if (!validHU(hu) || !validId(batchId) || !validId(queueEntryId)) {
@@ -429,7 +469,8 @@ router.post("/return", async (req, res) => {
       .input("hu", sql.VarChar(30), hu)
       .input("batch_id", sql.UniqueIdentifier, batchId)
       .input("queue_entry_id", sql.UniqueIdentifier, queueEntryId)
-      .execute("dbo.usp_return_queued_hu");
+      .input("actor_user_id", sql.Int, req.user.id)
+      .execute("dbo.usp_ibms_return_queued_hu_with_activity");
 
     return res.json({ status: "success", data: firstRow(result) });
   } catch (error) {
@@ -439,6 +480,14 @@ router.post("/return", async (req, res) => {
 
 router.post("/send", async (req, res) => {
   const { batchId, expectedCount } = req.body ?? {};
+  const actorId = Number(req.user?.id);
+
+  if (!Number.isInteger(actorId) || actorId < 1 || actorId > 2147483647) {
+    return res.status(401).json({
+      status: "error",
+      message: "Please sign in before sending stock.",
+    });
+  }
 
   if (
     !validId(batchId) ||
@@ -455,13 +504,23 @@ router.post("/send", async (req, res) => {
   try {
     const result = await res.locals.huOutPool
       .request()
-      .input("action", sql.VarChar(10), "SEND")
       .input("batch_id", sql.UniqueIdentifier, batchId)
       .input("expected_count", sql.Int, expectedCount)
-      .execute("dbo.usp_hu_out");
+      .input("actor_user_id", sql.Int, actorId)
+      .execute("dbo.usp_ibms_send_stock_with_activity");
 
     return res.json({ status: "success", data: firstRow(result) });
   } catch (error) {
+    const code = Number(error.number ?? error.originalError?.info?.number);
+
+    if (code === 51505) {
+      return res.status(403).json({
+        status: "error",
+        code,
+        message: "An active account is required to send stock.",
+      });
+    }
+
     return sendError(res, error);
   }
 });

@@ -190,38 +190,59 @@ export async function findHUContents(hu) {
 export async function executeMixingTransfer(input) {
   const pool = await connectDB();
 
-  const result = await pool
-    .request()
+  const tx = new sql.Transaction(pool);
+  let rolledBack = false;
+  tx.on("rollback", () => {
+    rolledBack = true;
+  });
 
-    .input("request_id", sql.UniqueIdentifier, input.requestId)
+  await tx.begin();
+  try {
+    const result = await tx
+      .request()
+      .input("request_id", sql.UniqueIdentifier, input.requestId)
+      .input("source_hu", sql.NVarChar(30), input.sourceHU)
+      .input("destination_hu", sql.NVarChar(30), input.destinationHU)
+      .input("expected_source_qty", sql.Int, input.expectedSourceQty)
+      .input("expected_destination_qty", sql.Int, input.expectedDestinationQty)
+      .input(
+        "expected_contents",
+        sql.NVarChar(sql.MAX),
+        JSON.stringify(input.expectedContents),
+      )
+      .input("lines", sql.NVarChar(sql.MAX), JSON.stringify(input.lines))
+      .input("comments", sql.NVarChar(500), input.comments || null)
+      .execute("dbo.usp_transfer_hu_contents");
 
-    .input("source_hu", sql.NVarChar(30), input.sourceHU)
+    const operation = result.recordset?.[0];
+    if (!operation) throw new Error("Mixing procedure returned no result.");
 
-    .input("destination_hu", sql.NVarChar(30), input.destinationHU)
+    await tx
+      .request()
+      .input("actor", sql.Int, input.actorId)
+      .input("source", sql.VarChar(20), operation.source_hu)
+      .input("destination", sql.VarChar(20), operation.destination_hu)
+      .input("pieces", sql.Int, Number(operation.transferred_quantity)).query(`
+        INSERT INTO dbo.ibms_activity_history
+          (actor_user_id, occurred_at_utc, action_code,
+           mix_source_hu, mix_destination_hu, mix_pieces_moved)
+        VALUES
+          (@actor, SYSUTCDATETIME(), 'MANUAL_MIX',
+           @source, @destination, @pieces);
+      `);
 
-    .input("expected_source_qty", sql.Int, input.expectedSourceQty)
-
-    .input("expected_destination_qty", sql.Int, input.expectedDestinationQty)
-
-    .input(
-      "expected_contents",
-      sql.NVarChar(sql.MAX),
-      JSON.stringify(input.expectedContents),
-    )
-
-    .input("lines", sql.NVarChar(sql.MAX), JSON.stringify(input.lines))
-
-    .input("comments", sql.NVarChar(500), input.comments || null)
-
-    .execute("dbo.usp_transfer_hu_contents");
-
-  const operation = result.recordset?.[0];
-
-  if (!operation) {
-    throw new Error("Mixing procedure returned no result.");
+    await tx.commit();
+    return operation;
+  } catch (error) {
+    if (!rolledBack) {
+      try {
+        await tx.rollback();
+      } catch (rollbackError) {
+        console.error("Mixing rollback failed:", rollbackError.message);
+      }
+    }
+    throw error;
   }
-
-  return operation;
 }
 
 // =========================================

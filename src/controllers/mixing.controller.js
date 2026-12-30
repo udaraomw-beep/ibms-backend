@@ -1,4 +1,3 @@
-
 import {
   getCartonContents,
   previewMixing,
@@ -12,37 +11,25 @@ import {
 // ERROR RESPONSE
 // =========================================
 
-function handleError(
-  res,
-  error,
-  options = {}
-) {
-  console.error(
-    "Mixing API error:",
-    {
-      message: error.message,
-      code: error.code,
-      number: error.number,
-      requestId: options.requestId,
-    }
-  );
+function handleError(res, error, options = {}) {
+  console.error("Mixing API error:", {
+    message: error.message,
+    code: error.code,
+    number: error.number,
+    requestId: options.requestId,
+  });
 
   const statusCode =
     Number.isInteger(error.statusCode) &&
     error.statusCode >= 400 &&
     error.statusCode <= 599
-
       ? error.statusCode
-
       : 500;
 
   // Unknown transfer failures may have occurred
   // after SQL Server committed the operation.
 
-  if (
-    options.isTransfer &&
-    statusCode === 500
-  ) {
+  if (options.isTransfer && statusCode === 500) {
     return res.status(500).json({
       status: "unconfirmed",
 
@@ -53,25 +40,17 @@ function handleError(
         "Check the request status before repeating " +
         "the operation.",
 
-      requestId:
-        options.requestId || null,
+      requestId: options.requestId || null,
     });
   }
 
   return res.status(statusCode).json({
     status: "error",
 
-    code:
-      statusCode === 500
-        ? "INTERNAL_ERROR"
-        : error.code || "REQUEST_ERROR",
+    code: statusCode === 500 ? "INTERNAL_ERROR" : error.code || "REQUEST_ERROR",
 
     message:
-      statusCode === 500
-
-        ? "Unable to complete mixing request."
-
-        : error.message,
+      statusCode === 500 ? "Unable to complete mixing request." : error.message,
   });
 }
 
@@ -81,15 +60,12 @@ function handleError(
 
 export async function getContents(req, res) {
   try {
-    const data = await getCartonContents(
-      req.params.hu
-    );
+    const data = await getCartonContents(req.params.hu);
 
     return res.json({
       status: "success",
       data,
     });
-
   } catch (error) {
     return handleError(res, error);
   }
@@ -101,22 +77,17 @@ export async function getContents(req, res) {
 
 export async function previewTransfer(req, res) {
   try {
-    const data = await previewMixing(
-      req.body
-    );
+    const data = await previewMixing(req.body);
 
     return res.json({
       status: "success",
 
       message: data.valid
-
         ? "Transfer preview is valid."
-
         : "Transfer preview contains validation errors.",
 
       data,
     });
-
   } catch (error) {
     return handleError(res, error);
   }
@@ -128,30 +99,28 @@ export async function previewTransfer(req, res) {
 
 export async function createTransfer(req, res) {
   try {
-    const data = await saveMixingTransfer(
-      req.body
-    );
+    const actorId = req.user?.id;
+    if (!Number.isInteger(actorId) || actorId < 1 || actorId > 2147483647) {
+      return res
+        .status(401)
+        .json({ status: "error", message: "Please sign in." });
+    }
+
+    const data = await saveMixingTransfer(req.body, actorId);
 
     return res.status(201).json({
       status: "success",
 
-      message:
-        "Mixing operation saved successfully.",
+      message: "Mixing operation saved successfully.",
 
       data,
     });
-
   } catch (error) {
-    return handleError(
-      res,
-      error,
-      {
-        isTransfer: true,
+    return handleError(res, error, {
+      isTransfer: true,
 
-        requestId:
-          req.body?.requestId,
-      }
-    );
+      requestId: req.body?.requestId,
+    });
   }
 }
 
@@ -161,9 +130,7 @@ export async function createTransfer(req, res) {
 
 export async function getHistory(req, res) {
   try {
-    const result = await getMixingHistory(
-      req.query
-    );
+    const result = await getMixingHistory(req.query);
 
     return res.json({
       status: "success",
@@ -175,12 +142,9 @@ export async function getHistory(req, res) {
         limit: result.limit,
         total: result.total,
 
-        totalPages: Math.ceil(
-          result.total / result.limit
-        ),
+        totalPages: Math.ceil(result.total / result.limit),
       },
     });
-
   } catch (error) {
     return handleError(res, error);
   }
@@ -190,20 +154,14 @@ export async function getHistory(req, res) {
 // GET TRANSACTION DETAILS
 // =========================================
 
-export async function getHistoryDetails(
-  req,
-  res
-) {
+export async function getHistoryDetails(req, res) {
   try {
-    const data = await getMixingDetails(
-      req.params.id
-    );
+    const data = await getMixingDetails(req.params.id);
 
     return res.json({
       status: "success",
       data,
     });
-
   } catch (error) {
     return handleError(res, error);
   }
@@ -213,21 +171,14 @@ export async function getHistoryDetails(
 // GET REQUEST STATUS
 // =========================================
 
-export async function getRequestStatus(
-  req,
-  res
-) {
+export async function getRequestStatus(req, res) {
   try {
-    const data =
-      await getMixingRequestStatus(
-        req.params.requestId
-      );
+    const data = await getMixingRequestStatus(req.params.requestId);
 
     return res.json({
       status: "success",
       data,
     });
-
   } catch (error) {
     return handleError(res, error);
   }

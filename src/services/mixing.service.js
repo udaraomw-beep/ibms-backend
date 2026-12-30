@@ -632,7 +632,7 @@ function translateSqlError(error) {
 // EXECUTE MIXING OPERATION
 // =========================================
 
-export async function saveMixingTransfer(input) {
+export async function saveMixingTransfer(input, actorId) {
   validateObject(input);
 
   const { sourceHU, destinationHU } = validateCartonPair(input);
@@ -689,6 +689,7 @@ export async function saveMixingTransfer(input) {
     // that the employee actually reviewed.
 
     return await executeMixingTransfer({
+      actorId,
       requestId,
       sourceHU,
       destinationHU,

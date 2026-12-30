@@ -1,5 +1,6 @@
 import express from "express";
-import { connectDB, sql } from "../config/db.js";
+
+import { connectDB } from "../config/db.js";
 import { generateMoves, previewMoves } from "../services/planAllocation.js";
 import {
   makePlanPreview,
@@ -10,19 +11,24 @@ import { confirmPacked } from "../services/confirmPacked.service.js";
 
 const router = express.Router();
 
-const uuidPattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Older test databases can run saved plans by name.
+// Fresh databases created by Setup_IBMS_Vavuniya.sql have the installation marker.
+const checkPlanDatabaseSql = `
+  IF DB_NAME() NOT IN (N'IBMS_TEST_DB', N'IBMS_TEST_DB_2')
+     AND NOT EXISTS (
+       SELECT 1
+       FROM sys.extended_properties
+       WHERE class = 0
+         AND name = N'IBMS.Installation'
+         AND CONVERT(nvarchar(32), value) = N'IBMS'
+     )
+  BEGIN
+    THROW 51000, 'An installed IBMS database is required.', 1;
+  END;
+`;
 
 router.use((req, res, next) => {
   res.set("Cache-Control", "no-store");
-
-  if (process.env.DB_DATABASE?.toUpperCase() !== "IBMS_TEST_DB") {
-    return res.status(403).json({
-      status: "error",
-      message: "Mixing plan trials are enabled only for IBMS_TEST_DB.",
-    });
-  }
-
   next();
 });
 
@@ -44,8 +50,7 @@ async function loadCandidates() {
   const pool = await connectDB();
 
   const result = await pool.request().query(`
-    IF DB_NAME() <> N'IBMS_TEST_DB'
-      THROW 51000, 'Test database required.', 1;
+    ${checkPlanDatabaseSql}
 
     SELECT
       v.handling_unit_id AS hu,
@@ -55,7 +60,7 @@ async function loadCandidates() {
       v.gsp,
       v.current_quantity,
       v.desk_location_name AS desk,
-      CAST(c.id AS VARCHAR(20)) AS content_id,
+      CAST(c.id AS varchar(20)) AS content_id,
       CAST(
         '0x' + CONVERT(varchar(16), CONVERT(binary(8), c.content_version), 2)
         AS varchar(18)
@@ -65,7 +70,8 @@ async function loadCandidates() {
       c.quantity,
       c.standard_full_quantity
     FROM dbo.v_operational_stock AS v
-    INNER JOIN dbo.hu_contents AS c ON c.hu_stock_id = v.id
+    INNER JOIN dbo.hu_contents AS c
+      ON c.hu_stock_id = v.id
     WHERE v.status = 'ACTIVE'
       AND v.contents_status = 'READY'
       AND v.current_quantity > 0
@@ -133,44 +139,52 @@ async function loadCandidates() {
   });
 }
 
+// GET /api/mixing-plans/generate
 router.get("/generate", async (req, res) => {
   try {
     const cartons = await loadCandidates();
-    res.json({ status: "success", data: generateMoves(cartons) });
+
+    return res.json({
+      status: "success",
+      data: generateMoves(cartons),
+    });
   } catch (error) {
-    sendError(res, error);
+    return sendError(res, error);
   }
 });
 
+// POST /api/mixing-plans/preview
 router.post("/preview", async (req, res) => {
   try {
+    const cartons = await loadCandidates();
     const { rows, transfers, baseline } = previewMoves(
-      await loadCandidates(),
+      cartons,
       req.body?.moves,
     );
 
-    res.json(makePlanPreview(rows, transfers, baseline));
+    return res.json(makePlanPreview(rows, transfers, baseline));
   } catch (error) {
-    sendError(res, error);
+    return sendError(res, error);
   }
 });
 
+// POST /api/mixing-plans/save
 router.post("/save", async (req, res) => {
   try {
     const plan = await savePlan(req.body?.previewTicket);
-    res.json(plan);
+    return res.json(plan);
   } catch (error) {
-    sendError(res, error);
+    return sendError(res, error);
   }
 });
 
+// GET /api/mixing-plans/saved
 router.get("/saved", async (req, res) => {
   try {
     const pool = await connectDB();
 
     const result = await pool.request().query(`
-      IF DB_NAME() <> N'IBMS_TEST_DB'
-        THROW 51000, 'Test database required.', 1;
+      ${checkPlanDatabaseSql}
 
       SELECT
         p.plan_id AS planId,
@@ -179,85 +193,46 @@ router.get("/saved", async (req, res) => {
         counts.pieces
       FROM dbo.mixing_plans AS p
       CROSS APPLY (
-        SELECT COUNT(*) AS moves, SUM(quantity) AS pieces
+        SELECT
+          COUNT(*) AS moves,
+          SUM(quantity) AS pieces
         FROM OPENJSON(p.snapshot_json, '$.data')
         WITH (quantity int '$.quantity')
       ) AS counts
       WHERE p.plan_status = 'SAVED'
-        AND p.completed_at IS NULL
       ORDER BY p.saved_at DESC, p.plan_id;
     `);
 
-    res.json({ status: "success", data: result.recordset });
+    return res.json({
+      status: "success",
+      data: result.recordset,
+    });
   } catch (error) {
-    sendError(res, error);
+    return sendError(res, error);
   }
 });
 
+// GET /api/mixing-plans/saved/:planId
 router.get("/saved/:planId", async (req, res) => {
   try {
     const plan = await openPlan(req.params.planId);
-    res.json(plan);
+    return res.json(plan);
   } catch (error) {
-    sendError(res, error);
+    return sendError(res, error);
   }
 });
 
+// POST /api/mixing-plans/saved/:planId/confirm-packed
 router.post("/saved/:planId/confirm-packed", async (req, res) => {
   try {
-    const result = await confirmPacked(req.params.planId);
-    res.json({ status: "success", ...result });
-  } catch (error) {
-    sendError(res, error);
-  }
-});
-
-router.delete("/saved/:planId", async (req, res) => {
-  const { planId } = req.params;
-
-  if (!uuidPattern.test(planId)) {
-    return res.status(400).json({
-      status: "error",
-      message: "Invalid plan ID. Refresh the saved plans list.",
-    });
-  }
-
-  try {
-    const pool = await connectDB();
-
-    const result = await pool
-      .request()
-      .input("planId", sql.UniqueIdentifier, planId).query(`
-        IF DB_NAME() <> N'IBMS_TEST_DB'
-          THROW 51000, 'Test database required.', 1;
-
-        DELETE FROM dbo.mixing_plans
-        OUTPUT deleted.plan_id AS planId
-        WHERE plan_id = @planId
-          AND plan_status = 'SAVED'
-          AND completed_at IS NULL;
-      `);
-
-    if (!result.recordset?.length) {
-      return res.status(409).json({
-        status: "error",
-        message:
-          "This plan is no longer awaiting packing. Click Refresh list to see the current plans.",
-      });
-    }
+    const result = await confirmPacked(req.params.planId, req.user?.id);
 
     return res.json({
       status: "success",
-      planId: result.recordset[0].planId,
+      ...result,
     });
   } catch (error) {
-    console.error("Delete saved mixing plan failed:", error.message);
-
-    return res.status(500).json({
-      status: "error",
-      message:
-        "Could not verify the deletion. Refresh the saved plans list before retrying.",
-    });
+    return sendError(res, error);
   }
 });
 
